@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-21. Branch: `feature/phase1-protocol` (no remote configured).
+Last updated: 2026-11-21. Branch: `feature/phase1-protocol`. Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
