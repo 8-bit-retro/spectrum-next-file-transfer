@@ -1,0 +1,127 @@
+<Window x:Class="NextTransfer.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:NextTransfer.App.ViewModels"
+        xmlns:views="clr-namespace:NextTransfer.App.Views"
+        mc:Ignorable="d" d:DataContext="{d:DesignInstance vm:MainViewModel}"
+        Title="NXFT — Spectrum Next File Transfer" Width="1200" Height="780" MinWidth="760" MinHeight="480"
+        WindowStartupLocation="CenterScreen" PreviewKeyDown="OnPreviewKeyDown">
+    <Window.InputBindings>
+        <KeyBinding Key="F5" Command="{Binding CopyCommand}" />
+        <KeyBinding Key="F6" Command="{Binding MoveCommand}" />
+        <KeyBinding Key="F7" Command="{Binding MakeDirectoryCommand}" />
+        <KeyBinding Key="R" Modifiers="Control" Command="{Binding RefreshCommand}" />
+    </Window.InputBindings>
+
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" MinHeight="200" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="200" MinHeight="60" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Toolbar + connection indicator -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+            <Border DockPanel.Dock="Right" CornerRadius="6" Padding="10,4" BorderThickness="1"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    DataContext="{Binding Connection}" ToolTipService.ShowDuration="60000">
+                <Border.ToolTip>
+                    <StackPanel MaxWidth="520">
+                        <TextBlock Text="{Binding Headline}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Details}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Statistics}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border.ToolTip>
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="10" Height="10" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                        <Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                    <StackPanel>
+                        <TextBlock Text="{Binding Headline}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Statistics}" Style="{StaticResource MutedText}" FontSize="11" MaxWidth="460"
+                                   TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding IsConnected, Converter={StaticResource VisibleWhen}}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Command="{Binding CopyCommand}" ToolTip="Copy selection to the other pane (F5)" Margin="0,0,4,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE8C8;" Margin="0,0,6,0" />
+                        <TextBlock Text="Copy" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding MoveCommand}" ToolTip="Move selection to the other pane (F6)" Margin="0,0,4,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE8DE;" Margin="0,0,6,0" />
+                        <TextBlock Text="Move" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding MakeDirectoryCommand}" ToolTip="New folder (F7)" Margin="0,0,4,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE8F4;" Margin="0,0,6,0" />
+                        <TextBlock Text="New folder" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding RenameCommand}" ToolTip="Rename (F2)" Margin="0,0,4,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE8AC;" Margin="0,0,6,0" />
+                        <TextBlock Text="Rename" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding DeleteCommand}" ToolTip="Delete (Del)" Margin="0,0,12,0">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE74D;" Margin="0,0,6,0" />
+                        <TextBlock Text="Delete" />
+                    </StackPanel>
+                </Button>
+                <Button Click="OnSettingsClick" ToolTip="Settings">
+                    <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE713;" />
+                </Button>
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Dual panes -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="250" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="*" MinWidth="250" />
+            </Grid.ColumnDefinitions>
+            <views:FilePane x:Name="PcPane" Grid.Column="0" DataContext="{Binding Pc}" />
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent" Focusable="False" />
+            <views:FilePane x:Name="NextPane" Grid.Column="2" DataContext="{Binding Next}" />
+        </Grid>
+
+        <GridSplitter Grid.Row="2" Height="8" HorizontalAlignment="Stretch" Background="Transparent" Focusable="False" />
+
+        <!-- Transfer queue and log -->
+        <TabControl Grid.Row="3" Focusable="False">
+            <TabItem Header="{Binding Queue.Summary}">
+                <views:TransferQueue DataContext="{Binding Queue}" />
+            </TabItem>
+            <TabItem Header="Log">
+                <ListBox x:Name="LogList" ItemsSource="{Binding Log}" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                         BorderThickness="0" Background="Transparent" />
+            </TabItem>
+        </TabControl>
+
+        <!-- Function-key bar -->
+        <TextBlock Grid.Row="4" Margin="4,6,4,0" Style="{StaticResource MutedText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                   Text="Tab switch pane   Enter open   Backspace up   Space select   F2 rename   F5 copy   F6 move   F7 new folder   Del delete   Ctrl+R refresh   F10 quit" />
+    </Grid>
+</Window>

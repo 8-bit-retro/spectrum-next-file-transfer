@@ -17,6 +17,7 @@ docs/          protocol spec, plan, status
 pc/            .NET solution (NextTransfer.slnx)
   src/NextTransfer.Protocol    frame codec, CRC-16/32, message encoders (no I/O)
   src/NextTransfer.Core        LocalFileSystem, NextFileSystem, NextLink, NextServer, TransferEngine
+  src/NextTransfer.App         WPF app (NextTransfer.exe)
   src/NextTransfer.Simulator   fake Next (console app) for development without hardware
   tests/NextTransfer.Tests     unit + integration tests (xUnit)
 next/          Next-side program (not started)
@@ -32,6 +33,18 @@ cd pc
 dotnet build
 dotnet test          # ~1.5 min; integration tests run the simulator over loopback TCP
 ```
+
+## Run the app
+
+```powershell
+cd pc
+dotnet run --project src/NextTransfer.App
+```
+
+Left pane is this PC, right pane the Next (shows "Waiting for a Next on TCP 2350" until one connects). Tab
+switches pane; F5 copy, F6 move, F7 new folder, F2 rename, Del delete, Ctrl+R refresh, F10 quit. Drag and
+drop works between panes, within a pane onto a folder, and from Windows Explorer. Settings (gear button) are
+saved to `%APPDATA%\NXFT\settings.json`.
 
 ## Run the simulator
 

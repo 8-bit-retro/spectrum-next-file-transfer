@@ -1,6 +1,9 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/NextTransfer.App/NextTransfer.App.csproj" />
+    <Project Path="src/NextTransfer.Core/NextTransfer.Core.csproj" />
     <Project Path="src/NextTransfer.Protocol/NextTransfer.Protocol.csproj" />
+    <Project Path="src/NextTransfer.Simulator/NextTransfer.Simulator.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NextTransfer.Tests/NextTransfer.Tests.csproj" />

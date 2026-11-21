@@ -1,0 +1,45 @@
+<Window x:Class="NextTransfer.App.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:NextTransfer.App.ViewModels"
+        mc:Ignorable="d" d:DataContext="{d:DesignInstance vm:SettingsViewModel}"
+        Title="Settings" SizeToContent="Height" Width="460" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <StackPanel Margin="20">
+        <TextBlock Text="Connection" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <Grid Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition />
+                <RowDefinition />
+                <RowDefinition />
+            </Grid.RowDefinitions>
+            <TextBlock Text="TCP port" VerticalAlignment="Center" />
+            <TextBox Grid.Column="1" Text="{Binding TcpPort, UpdateSourceTrigger=PropertyChanged}" Width="100" HorizontalAlignment="Left" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding PortError}" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                       Visibility="{Binding PortError, Converter={StaticResource VisibleWhen}}" Margin="0,2,0,0" />
+            <TextBlock Grid.Row="2" Text="Chunk size" VerticalAlignment="Center" Margin="0,8,0,0" />
+            <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding ChunkSizes}" SelectedItem="{Binding ChunkSize}"
+                      Width="100" HorizontalAlignment="Left" Margin="0,8,0,0" />
+        </Grid>
+        <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,16"
+                   Text="Changing the port restarts the listener and drops the current connection. A new chunk size applies from the next connection." />
+
+        <TextBlock Text="Appearance" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Text="Theme" Width="130" VerticalAlignment="Center" />
+            <ComboBox ItemsSource="{Binding Themes}" SelectedItem="{Binding Theme}" Width="140" />
+        </StackPanel>
+        <CheckBox Content="Show hidden and system files" IsChecked="{Binding ShowHiddenFiles}" Margin="0,0,0,20" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="OK" MinWidth="80" Margin="0,0,8,0" IsDefault="True" Click="OnOk" />
+            <Button Content="Cancel" MinWidth="80" IsCancel="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>

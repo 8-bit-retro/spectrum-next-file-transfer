@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>NextTransfer</AssemblyName>
+    <RootNamespace>NextTransfer.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Fluent ThemeMode (light/dark/system) is still marked experimental in WPF. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Protocol comes transitively via Core. A direct reference as well duplicates it in WPF's
+         *_wpftmp.csproj, which crashes the C# Dev Kit project system ("duplicate items, projectReferences"). -->
+    <ProjectReference Include="..\NextTransfer.Core\NextTransfer.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+</Project>

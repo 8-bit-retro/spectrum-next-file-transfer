@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-21. Branch: `feature/phase1-protocol`. Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-21 (phase 3). Branch: `feature/phase1-protocol`. Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -8,8 +8,8 @@ Last updated: 2026-11-21. Branch: `feature/phase1-protocol`. Remote: https://git
 |---|---|---|
 | 1 | Scaffold, protocol spec, Protocol lib, unit tests | **Done** |
 | 2 | Core (link, server, file systems, transfer engine), Simulator, integration tests | **Done** — 49/49 tests pass |
-| 3 | WPF app against the simulator | Not started — **next** |
-| 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | Not started |
+| 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
+| 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | Not started — **next** |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | Not started |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
@@ -34,27 +34,47 @@ Last updated: 2026-11-21. Branch: `feature/phase1-protocol`. Remote: https://git
 - Same-drive move on either machine = rename; otherwise copy, then delete sources (ancestors of skipped files kept).
 - Names going to the Next: illegal FAT characters and anything outside ISO-8859-1 become `_`.
 
-## Phase 3 — what to build next (WPF, `pc/src/NextTransfer.App`)
+## Phase 3 — WPF app (`pc/src/NextTransfer.App`, done 2026-11-21)
 
-- `net11.0-windows`, `UseWPF`, CommunityToolkit.Mvvm. Add to `NextTransfer.slnx`.
-- Startup: `NextServer.Start()`. On `Connected`, create `UpcallDispatcher(local, engine, conn).Attach()` and set
-  `engine.StatusSink = (_, s) => conn.SendStatusAsync(s)` (exactly as `Rig.StartAsync` does in
-  `tests/NextTransfer.Tests/IntegrationTests.cs`).
-- `FilePane` user control bound to an `IFileSystem` + current path: drive combo, breadcrumb bar from
-  `PathUtil.Breadcrumbs` (clickable; editable on click), virtualised `ListView`/GridView (Name, Size,
-  Type, Modified; sortable; folders first), status line (item count, selection size, free space).
-- Path `""` means the drive list; `PathUtil.GetParent` of a root returns `""`.
-- Keyboard: arrows, PgUp/PgDn, Home/End, Enter, Backspace, Tab (switch pane), Ctrl+A, Space/Ctrl-click,
-  Shift range, F5 copy, F6 move, F2 rename, F7 mkdir, Del, F10/Esc. Mouse: rubber-band select.
-- Drag & drop: between panes and within a pane (Ctrl = copy, Shift = move; default copy across machines,
-  move within the same drive). Accept `DataFormats.FileDrop` from Windows Explorer onto either pane.
-- Transfer queue panel bound to `TransferEngine.JobAdded/JobChanged` (marshal to the dispatcher):
-  progress, speed, ETA, warnings, cancel. Conflict dialog backing `TransferEngine.ConflictResolver`
-  (Overwrite / Skip / Keep both / Cancel + "apply to all").
-- Connection indicator: Next IP, app/core version, baud, retries (`NextLink.Statistics`).
-- Settings: TCP port, chunk size, theme (light/dark, follow Windows).
-- Refresh panes when a job finishes touching their directory.
-- Verify by running the simulator (`--baud 115200`) and copying trees both ways.
+MVVM with CommunityToolkit.Mvvm 8.4 (partial-property `[ObservableProperty]`). Executable: `NextTransfer.exe`.
+
+- `Services/ConnectionService` owns `NextServer`, `TransferEngine`, `LocalFileSystem`; wires `Connected`
+  exactly as the test `Rig` does. `StatusSink` swallows link errors so a dead link never fails a PC-only job.
+- `ViewModels/FilePaneViewModel` — path `""` = drive list; folders always sort first; `RefreshAsync` climbs to
+  the nearest existing ancestor if the folder vanished. `MainViewModel` — F5/F6/F7/F2/Del, refresh-on-finish
+  (destination pane, and source pane for moves), delete: PC → Recycle Bin via `Services/RecycleBin` (SHFileOperation, FOF_ALLOWUNDO, verified live);
+  Next → permanent recursive delete (FAT has no bin; confirmation defaults to Cancel).
+- `TransferQueueViewModel` coalesces `JobChanged` per job (one pending dispatcher update at a time).
+- `Behaviours/RubberBandSelection` (marquee from empty list space, Ctrl adds, auto-scroll; list uses pixel
+  scrolling) and `Behaviours/PaneDragDrop` (custom in-proc format between panes; `FileDrop` from Explorer;
+  default Move on same machine + drive, else Copy; Ctrl = Copy, Shift = Move; drop on a folder row targets it).
+- Theme: WPF Fluent `Application.ThemeMode` (Light/Dark/System, follows Windows live). Still flagged
+  experimental (`WPF0001`, suppressed in the App csproj only). Colours come from Fluent brush keys via
+  `DynamicResource`, so there are no custom theme dictionaries.
+- Settings in `%APPDATA%\NXFT\settings.json`: TCP port (restarts listener), chunk size (next connection),
+  theme, show hidden/system files, last PC folder.
+- Gotchas: an `ItemContainerStyle` based on `{x:Type ListViewItem}` takes the Fluent ListBox-style template
+  and ignores `GridView` (rows render as `ToString()`); base it on `GridView.GridViewItemContainerStyleKey`.
+  F10 is a system key: handle it in `PreviewKeyDown` via `e.SystemKey`.
+- C# Dev Kit faulted on the WPF `*_wpftmp.csproj` ("duplicate items, projectReferences") while the App referenced
+  Protocol both directly and via Core; the direct reference was removed. If it recurs after a reload, it is a Dev Kit
+  bug, not ours — reload the window after command-line builds.
+
+**Verified live** (app + simulator at 115200, keystrokes sent with SendKeys, screenshots checked): connection
+indicator and link stats; Next drive list; Tab / Enter navigation; F5 PC→Next copy of a tree (SHA-256 match);
+conflict dialog with "apply to all" + Overwrite; F7 new folder; F6 Next→PC move (hashes match, source removed
+on the Next, no `.nxft-part` left); both panes refresh when a job ends. 49/49 tests still pass.
+
+**Not yet verified by hand** — please run through:
+- [ ] Drag between panes; drag onto a folder row; Ctrl/Shift override; drop from Windows Explorer onto each pane
+- [ ] Rubber-band selection, Ctrl+rubber-band, Space toggle, Shift-range, Ctrl+A, Backspace
+- [ ] Column-header sorting; breadcrumb click; typing a path in the breadcrumb bar (Enter / Esc)
+- [ ] F2 rename, Del (file and folder) on both sides; Cancel on a running job; simulator `--corrupt 0.05`
+- [ ] Settings: port change, Light/Dark theme, hidden files; disconnect/reconnect of the simulator mid-browse
+
+Deferred / deviations from the plan: Esc does not quit (it cancels path editing; F10 quits); delete on
+the Next is permanent (a `C:/TRASH` scheme would need protocol work); no hover highlight on the drop-target row; dragging out to Explorer is
+phase 7.
 
 ## Phase 4 notes (Next side)
 
