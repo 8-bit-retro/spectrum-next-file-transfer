@@ -1,0 +1,456 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.Sockets;
+using NextTransfer.Protocol;
+
+namespace NextTransfer.Simulator;
+
+public sealed class SimulatorOptions
+{
+    /// <summary>Simulated UART rate; 0 = unthrottled.</summary>
+    public int Baud { get; set; }
+
+    /// <summary>Probability that an inbound frame is treated as corrupted (Next replies NAK).</summary>
+    public double CorruptInbound { get; set; }
+
+    /// <summary>Probability that a reply has one byte flipped on the wire.</summary>
+    public double CorruptOutbound { get; set; }
+
+    /// <summary>Probability that a reply is silently lost.</summary>
+    public double DropReply { get; set; }
+
+    public int Seed { get; set; } = 1234;
+    public ushort ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
+    public int MaxHandles { get; set; } = 4;
+
+    /// <summary>Time the simulated ESP needs to come back after SET_BAUD (real hardware: ~2.5 s).</summary>
+    public TimeSpan BaudSwitchDelay { get; set; } = TimeSpan.FromMilliseconds(200);
+}
+
+/// <summary>
+/// Behaves like NXFT.NEX on a Next: connects to the PC as a TCP client and executes requests against a folder
+/// whose single-letter subfolders are the drives (root/C, root/D, root/M...).
+/// </summary>
+public sealed class SimulatedNext(string root, SimulatorOptions? options = null) : IAsyncDisposable
+{
+    private readonly SimulatorOptions _options = options ?? new SimulatorOptions();
+    private readonly Random _random = new((options ?? new SimulatorOptions()).Seed);
+    private readonly Dictionary<byte, OpenFile> _handles = [];
+    private readonly ConcurrentQueue<PendingUpcall> _upcalls = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private TcpClient? _client;
+    private NetworkStream? _stream;
+    private byte? _lastSeq;
+    private byte[]? _lastReply;
+    private PendingUpcall? _inFlight;
+    private double _wireDebtMs;
+    private long _wireClockMs;
+
+    public string Root { get; } = Path.GetFullPath(root);
+    public int Baud { get; private set; } = (options ?? new SimulatorOptions()).Baud;
+    public StatusNotice? LastStatus { get; private set; }
+    public int RequestsHandled { get; private set; }
+    public int NaksSent { get; private set; }
+
+    public event EventHandler<StatusNotice>? StatusReceived;
+    public event EventHandler<string>? Log;
+
+    public async Task ConnectAsync(string host, int port, CancellationToken ct = default)
+    {
+        _client = new TcpClient { NoDelay = true };
+        await _client.ConnectAsync(host, port, ct);
+        _stream = _client.GetStream();
+        Log?.Invoke(this, $"Connected to {host}:{port}.");
+    }
+
+    /// <summary>Queues an upcall (PC_LIST, JOB, ...) to be delivered on the next PING; completes with the PC's reply.</summary>
+    public Task<Frame> UpcallAsync(MessageType type, byte[] payload)
+    {
+        var pending = new PendingUpcall(type, payload);
+        _upcalls.Enqueue(pending);
+        return pending.Completion.Task;
+    }
+
+    public async Task RunAsync(CancellationToken ct = default)
+    {
+        var stream = _stream ?? throw new InvalidOperationException("Not connected.");
+        var decoder = new FrameDecoder();
+        var buffer = new byte[16384];
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var read = await stream.ReadAsync(buffer, ct);
+                if (read == 0)
+                    break;
+                foreach (var frame in decoder.Push(buffer.AsSpan(0, read)))
+                {
+                    await ThrottleAsync(frame.WireLength, ct);
+                    if (!await HandleFrameAsync(frame, ct))
+                        return;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        finally
+        {
+            CloseAllHandles();
+            foreach (var pending in _upcalls)
+                pending.Completion.TrySetCanceled();
+        }
+    }
+
+    private async Task<bool> HandleFrameAsync(Frame frame, CancellationToken ct)
+    {
+        // Reply from the PC to an upcall we delivered.
+        if (_inFlight is { } inFlight && (frame.Type == inFlight.Type.ResponseOf() || frame.Type == MessageType.Error))
+        {
+            _inFlight = null;
+            if (_upcalls.TryPeek(out var head) && head == inFlight)
+                _upcalls.TryDequeue(out _);
+            inFlight.Completion.TrySetResult(frame);
+            return true;
+        }
+
+        if (_random.NextDouble() < _options.CorruptInbound)
+        {
+            NaksSent++;
+            await SendAsync(FrameEncoder.Encode(MessageType.Nak, 0, []), ct, faults: false);
+            return true;
+        }
+
+        byte[] reply;
+        if (frame.Seq == _lastSeq && _lastReply is not null && frame.Type != MessageType.Hello)
+        {
+            reply = _lastReply; // idempotent retry
+        }
+        else
+        {
+            reply = Execute(frame);
+            _lastSeq = frame.Seq;
+            _lastReply = reply;
+            RequestsHandled++;
+        }
+
+        await SendAsync(reply, ct, faults: true);
+
+        switch (frame.Type)
+        {
+            case MessageType.SetBaud when reply[1] != (byte)MessageType.Error:
+                await Task.Delay(_options.BaudSwitchDelay, ct);
+                Baud = (int)Messages.DecodeU32(frame.Payload.Span);
+                Log?.Invoke(this, $"Baud now {Baud}.");
+                break;
+            case MessageType.Bye:
+                return false;
+        }
+        return true;
+    }
+
+    private byte[] Execute(Frame frame)
+    {
+        var type = frame.Type;
+        try
+        {
+            var payload = Handle(type, frame.Payload.Span, out var responseType);
+            return FrameEncoder.Encode(responseType, frame.Seq, payload);
+        }
+        catch (ProtocolException ex)
+        {
+            return FrameEncoder.Encode(MessageType.Error, frame.Seq, Messages.EncodeError(ex.Code, ex.Message));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var code = ex is UnauthorizedAccessException ? ErrorCode.AccessDenied : ErrorCode.Io;
+            return FrameEncoder.Encode(MessageType.Error, frame.Seq, Messages.EncodeError(code, ex.Message));
+        }
+    }
+
+    private byte[] Handle(MessageType type, ReadOnlySpan<byte> p, out MessageType responseType)
+    {
+        responseType = type.ResponseOf();
+        switch (type)
+        {
+            case MessageType.Hello:
+            {
+                var hello = Messages.DecodeHello(p);
+                CloseAllHandles();
+                var chunk = (ushort)Math.Min(hello.ChunkSize, _options.ChunkSize);
+                return Messages.EncodeHelloResponse(new HelloResponse(ProtocolConstants.Version, chunk, ProtocolConstants.MaxPayload, "NXFT-SIM 0.1", "3.02.00", 0xFA));
+            }
+
+            case MessageType.Ping:
+                if (_upcalls.TryPeek(out var upcall))
+                {
+                    _inFlight = upcall;
+                    responseType = upcall.Type;
+                    return upcall.Payload;
+                }
+                return [];
+
+            case MessageType.Drives:
+                return Messages.EncodeDrives(Directory.GetDirectories(Root)
+                    .Select(Path.GetFileName)
+                    .Where(n => n is { Length: 1 } && char.IsAsciiLetter(n[0]))
+                    .Select(n => new DriveRecord(char.ToUpperInvariant(n![0]), n[0] is 'M' or 'm' ? DriveFlags.RamDrive : DriveFlags.Removable, 4 * 1024 * 1024, 2 * 1024 * 1024, $"SIM-{n}"))
+                    .OrderBy(d => d.Letter)
+                    .ToList());
+
+            case MessageType.List:
+            {
+                var (offset, path) = Messages.DecodeListRequest(p);
+                var dir = Resolve(path);
+                if (!Directory.Exists(dir))
+                    throw new ProtocolException(ErrorCode.NotFound, "No such folder");
+                var entries = new DirectoryInfo(dir).EnumerateFileSystemInfos()
+                    .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(ToEntry)
+                    .ToList();
+                return Messages.EncodeListPage(entries, offset, out _);
+            }
+
+            case MessageType.Stat:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                FileSystemInfo info = Directory.Exists(full) ? new DirectoryInfo(full) : new FileInfo(full);
+                if (!info.Exists)
+                    throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                return Messages.EncodeEntry(ToEntry(info));
+            }
+
+            case MessageType.MkDir:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                if (Directory.Exists(full) || File.Exists(full))
+                    throw new ProtocolException(ErrorCode.Exists, "Exists");
+                if (!Directory.Exists(Path.GetDirectoryName(full)))
+                    throw new ProtocolException(ErrorCode.NotFound, "Parent missing");
+                Directory.CreateDirectory(full);
+                return [];
+            }
+
+            case MessageType.Delete:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                if (!File.Exists(full))
+                    throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                if (_handles.Values.Any(h => h.Path == full))
+                    throw new ProtocolException(ErrorCode.Busy, "File is open");
+                File.Delete(full);
+                return [];
+            }
+
+            case MessageType.RmDir:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                if (!Directory.Exists(full))
+                    throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                if (Directory.EnumerateFileSystemEntries(full).Any())
+                    throw new ProtocolException(ErrorCode.NotEmpty, "Not empty");
+                Directory.Delete(full);
+                return [];
+            }
+
+            case MessageType.Rename:
+            {
+                var (from, to) = Messages.DecodeRename(p);
+                if (char.ToUpperInvariant(from[0]) != char.ToUpperInvariant(to[0]))
+                    throw new ProtocolException(ErrorCode.Unsupported, "Cross-drive rename");
+                string src = Resolve(from), dst = Resolve(to);
+                if (File.Exists(dst) || Directory.Exists(dst))
+                    throw new ProtocolException(ErrorCode.Exists, "Exists");
+                if (Directory.Exists(src)) Directory.Move(src, dst);
+                else if (File.Exists(src)) File.Move(src, dst);
+                else throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                return [];
+            }
+
+            case MessageType.OpenRead:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                if (!File.Exists(full))
+                    throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                var handle = AllocateHandle(new OpenFile(full, File.OpenRead(full), Writing: false, null));
+                return Messages.EncodeOpenReadResponse(handle, (uint)new FileInfo(full).Length);
+            }
+
+            case MessageType.Read:
+            {
+                var (handle, length) = Messages.DecodeRead(p);
+                var file = GetHandle(handle, writing: false);
+                var data = new byte[Math.Min((int)length, ProtocolConstants.MaxPayload)];
+                var n = file.Stream.ReadAtLeast(data, data.Length, throwOnEndOfStream: false);
+                return data.AsSpan(0, n).ToArray();
+            }
+
+            case MessageType.OpenWrite:
+            {
+                var request = Messages.DecodeOpenWrite(p);
+                var full = Resolve(request.Path);
+                if (Directory.Exists(full))
+                    throw new ProtocolException(ErrorCode.Exists, "A folder has that name");
+                if (!Directory.Exists(Path.GetDirectoryName(full)))
+                    throw new ProtocolException(ErrorCode.NotFound, "Parent missing");
+                var stream = new FileStream(full, FileMode.Create, FileAccess.Write);
+                return Messages.EncodeU8(AllocateHandle(new OpenFile(full, stream, Writing: true, request.Modified)));
+            }
+
+            case MessageType.Write:
+            {
+                var (handle, data) = Messages.DecodeWrite(p);
+                GetHandle(handle, writing: true).Stream.Write(data);
+                return Messages.EncodeU16((ushort)data.Length);
+            }
+
+            case MessageType.Close:
+            {
+                var (handle, mode) = Messages.DecodeClose(p);
+                var file = GetHandle(handle, writing: null);
+                _handles.Remove(handle);
+                file.Stream.Dispose();
+                if (file.Writing)
+                {
+                    if (mode == CloseMode.Abort)
+                        File.Delete(file.Path);
+                    else if (file.Modified is { } m)
+                        File.SetLastWriteTime(file.Path, m);
+                }
+                return [];
+            }
+
+            case MessageType.Crc32:
+            {
+                var full = Resolve(Messages.DecodePath(p));
+                if (!File.Exists(full))
+                    throw new ProtocolException(ErrorCode.NotFound, "Not found");
+                return Messages.EncodeU32(Protocol.Crc32.Compute(File.ReadAllBytes(full)));
+            }
+
+            case MessageType.SetBaud:
+            {
+                var baud = Messages.DecodeU32(p);
+                if (!ProtocolConstants.BaudLadder.Contains((int)baud))
+                    throw new ProtocolException(ErrorCode.Unsupported, $"Unsupported rate {baud}");
+                return [];
+            }
+
+            case MessageType.Echo:
+                return p.ToArray();
+
+            case MessageType.Status:
+            {
+                var status = Messages.DecodeStatus(p);
+                LastStatus = status;
+                StatusReceived?.Invoke(this, status);
+                return [];
+            }
+
+            case MessageType.Bye:
+                return [];
+
+            default:
+                throw new ProtocolException(ErrorCode.Unsupported, $"Unknown request 0x{(byte)type:X2}");
+        }
+    }
+
+    private string Resolve(string nextPath)
+    {
+        if (nextPath.Length < 3 || nextPath[1] != ':' || nextPath[2] != '/' || !char.IsAsciiLetter(nextPath[0]))
+            throw new ProtocolException(ErrorCode.BadPath, $"Bad path '{nextPath}'");
+        var parts = nextPath[3..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Any(s => s is "." or ".." || s.IndexOfAny(['\\', ':', '*', '?', '"', '<', '>', '|']) >= 0))
+            throw new ProtocolException(ErrorCode.BadPath, $"Bad path '{nextPath}'");
+        var driveDir = Path.Combine(Root, char.ToUpperInvariant(nextPath[0]).ToString());
+        if (!Directory.Exists(driveDir))
+            throw new ProtocolException(ErrorCode.NotFound, $"No drive {nextPath[0]}:");
+        return Path.Combine([driveDir, .. parts]);
+    }
+
+    private static DirEntry ToEntry(FileSystemInfo info)
+    {
+        var attr = info is DirectoryInfo ? FatAttributes.Directory : FatAttributes.Archive;
+        if (info.Attributes.HasFlag(FileAttributes.ReadOnly)) attr |= FatAttributes.ReadOnly;
+        if (info.Attributes.HasFlag(FileAttributes.Hidden)) attr |= FatAttributes.Hidden;
+        return new DirEntry(info.Name, attr, info is FileInfo f ? f.Length : 0, info.LastWriteTime);
+    }
+
+    private byte AllocateHandle(OpenFile file)
+    {
+        if (_handles.Count >= _options.MaxHandles)
+        {
+            file.Stream.Dispose();
+            throw new ProtocolException(ErrorCode.Busy, "Too many open files");
+        }
+        byte handle = 1;
+        while (_handles.ContainsKey(handle))
+            handle++;
+        _handles[handle] = file;
+        return handle;
+    }
+
+    private OpenFile GetHandle(byte handle, bool? writing)
+    {
+        if (!_handles.TryGetValue(handle, out var file) || (writing is { } w && file.Writing != w))
+            throw new ProtocolException(ErrorCode.BadHandle, $"Bad handle {handle}");
+        return file;
+    }
+
+    private void CloseAllHandles()
+    {
+        foreach (var file in _handles.Values)
+        {
+            file.Stream.Dispose();
+            if (file.Writing)
+                File.Delete(file.Path);
+        }
+        _handles.Clear();
+    }
+
+    private async Task SendAsync(byte[] wire, CancellationToken ct, bool faults)
+    {
+        if (faults && _random.NextDouble() < _options.DropReply)
+            return;
+        if (faults && _random.NextDouble() < _options.CorruptOutbound)
+        {
+            wire = (byte[])wire.Clone();
+            wire[_random.Next(1, wire.Length)] ^= (byte)(1 << _random.Next(8));
+        }
+        await ThrottleAsync(wire.Length, ct);
+        await _stream!.WriteAsync(wire, ct);
+    }
+
+    /// <summary>Accumulates simulated wire time and sleeps only in ≥20 ms slices (Windows timer granularity).</summary>
+    private async Task ThrottleAsync(int bytes, CancellationToken ct)
+    {
+        if (Baud <= 0)
+            return;
+        var now = _clock.ElapsedMilliseconds;
+        _wireDebtMs = Math.Max(0, _wireDebtMs - (now - _wireClockMs)) + bytes * 10_000.0 / Baud;
+        _wireClockMs = now;
+        if (_wireDebtMs >= 20)
+        {
+            var wait = (int)_wireDebtMs;
+            await Task.Delay(wait, ct);
+            _wireDebtMs -= _clock.ElapsedMilliseconds - _wireClockMs;
+            _wireClockMs = _clock.ElapsedMilliseconds;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_stream is not null)
+            await _stream.DisposeAsync();
+        _client?.Dispose();
+        CloseAllHandles();
+    }
+
+    private sealed record OpenFile(string Path, FileStream Stream, bool Writing, DateTime? Modified);
+
+    private sealed class PendingUpcall(MessageType type, byte[] payload)
+    {
+        public MessageType Type { get; } = type;
+        public byte[] Payload { get; } = payload;
+        public TaskCompletionSource<Frame> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+}

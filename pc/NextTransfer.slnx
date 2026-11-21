@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NextTransfer.Protocol/NextTransfer.Protocol.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NextTransfer.Tests/NextTransfer.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,450 @@
+using System.Diagnostics;
+using System.Threading.Channels;
+using NextTransfer.Protocol;
+
+namespace NextTransfer.Core;
+
+public enum TransferState { Queued, Planning, Running, Completed, Failed, Cancelled }
+
+public enum ConflictChoice { Overwrite, Skip, KeepBoth, Cancel }
+
+public sealed record ConflictInfo(TransferJob Job, string SourcePath, DirEntry Source, string DestinationPath, DirEntry Existing);
+
+public sealed record ConflictResolution(ConflictChoice Choice, bool ApplyToAll = false);
+
+/// <summary>A queued copy/move. Mutable progress fields are updated by the engine; observe via <see cref="TransferEngine.JobChanged"/>.</summary>
+public sealed class TransferJob
+{
+    internal TransferJob(int id, JobOperation operation, IFileSystem source, IReadOnlyList<string> sourcePaths, IFileSystem destination, string destinationDir)
+    {
+        Id = id;
+        Operation = operation;
+        Source = source;
+        SourcePaths = sourcePaths;
+        Destination = destination;
+        DestinationDir = destinationDir;
+    }
+
+    public int Id { get; }
+    public JobOperation Operation { get; }
+    public IFileSystem Source { get; }
+    public IReadOnlyList<string> SourcePaths { get; }
+    public IFileSystem Destination { get; }
+    public string DestinationDir { get; }
+
+    public TransferState State { get; internal set; } = TransferState.Queued;
+    public int FilesTotal { get; internal set; }
+    public int FilesDone { get; internal set; }
+    public int FilesSkipped { get; internal set; }
+    public long BytesTotal { get; internal set; }
+    public long BytesDone { get; internal set; }
+    public string CurrentItem { get; internal set; } = string.Empty;
+    public double BytesPerSecond { get; internal set; }
+    public string? Error { get; internal set; }
+    public IReadOnlyList<string> Warnings => _warnings;
+
+    public TimeSpan? Remaining => BytesPerSecond > 1 && BytesTotal > BytesDone
+        ? TimeSpan.FromSeconds((BytesTotal - BytesDone) / BytesPerSecond)
+        : null;
+
+    public string Title
+    {
+        get
+        {
+            var verb = Operation == JobOperation.Move ? "Move" : "Copy";
+            var what = SourcePaths.Count == 1 ? PathUtil.GetName(SourcePaths[0], Source.Separator) : $"{SourcePaths.Count} items";
+            return $"{verb} {what} → {Destination.DisplayName} {DestinationDir}";
+        }
+    }
+
+    internal readonly CancellationTokenSource Cancellation = new();
+    internal readonly List<string> _warnings = [];
+    internal ConflictResolution? ConflictDefault;
+
+    public void Cancel() => Cancellation.Cancel();
+}
+
+/// <summary>Runs transfer jobs one at a time, in order.</summary>
+public sealed class TransferEngine : IAsyncDisposable
+{
+    private readonly Channel<TransferJob> _queue = Channel.CreateUnbounded<TransferJob>();
+    private readonly List<TransferJob> _jobs = [];
+    private readonly Task _worker;
+    private int _nextId;
+
+    public TransferEngine() => _worker = Task.Run(WorkerAsync);
+
+    public int BufferSize { get; set; } = 16 * 1024;
+
+    /// <summary>Asked for each name collision unless an "apply to all" answer is already recorded.</summary>
+    public Func<ConflictInfo, Task<ConflictResolution>> ConflictResolver { get; set; } =
+        _ => Task.FromResult(new ConflictResolution(ConflictChoice.Skip, true));
+
+    /// <summary>Receives throttled progress (≤2/s plus once per file); used to update the Next's own UI.</summary>
+    public Func<TransferJob, StatusNotice, Task>? StatusSink { get; set; }
+
+    public event EventHandler<TransferJob>? JobAdded;
+    public event EventHandler<TransferJob>? JobChanged;
+
+    public IReadOnlyList<TransferJob> Jobs
+    {
+        get { lock (_jobs) return [.. _jobs]; }
+    }
+
+    public TransferJob Enqueue(JobOperation operation, IFileSystem source, IReadOnlyList<string> sourcePaths, IFileSystem destination, string destinationDir)
+    {
+        if (sourcePaths.Count == 0)
+            throw new ArgumentException("Nothing to transfer.", nameof(sourcePaths));
+        var job = new TransferJob(Interlocked.Increment(ref _nextId), operation, source, [.. sourcePaths], destination, destinationDir);
+        lock (_jobs) _jobs.Add(job);
+        JobAdded?.Invoke(this, job);
+        _queue.Writer.TryWrite(job);
+        return job;
+    }
+
+    public Task WhenIdleAsync() => Task.Run(async () =>
+    {
+        while (Jobs.Any(j => j.State is TransferState.Queued or TransferState.Planning or TransferState.Running))
+            await Task.Delay(20);
+    });
+
+    private async Task WorkerAsync()
+    {
+        await foreach (var job in _queue.Reader.ReadAllAsync())
+        {
+            if (job.Cancellation.IsCancellationRequested)
+            {
+                job.State = TransferState.Cancelled;
+                JobChanged?.Invoke(this, job);
+                continue;
+            }
+            try
+            {
+                await RunAsync(job, job.Cancellation.Token);
+                job.State = TransferState.Completed;
+            }
+            catch (OperationCanceledException)
+            {
+                job.State = TransferState.Cancelled;
+            }
+            catch (Exception ex) when (ex is ProtocolException or LinkException or IOException or UnauthorizedAccessException)
+            {
+                job.State = TransferState.Failed;
+                job.Error = ex.Message;
+            }
+            job.CurrentItem = string.Empty;
+            JobChanged?.Invoke(this, job);
+        }
+    }
+
+    private sealed record PlanItem(string SourcePath, string RelativePath, DirEntry Entry);
+
+    private async Task RunAsync(TransferJob job, CancellationToken ct)
+    {
+        var src = job.Source;
+        var dst = job.Destination;
+        job.State = TransferState.Planning;
+        JobChanged?.Invoke(this, job);
+
+        foreach (var path in job.SourcePaths)
+        {
+            var parent = PathUtil.GetParent(path, src.Separator);
+            if (src == dst && PathUtil.IsSameOrBeneath(job.DestinationDir, path, src.Separator))
+                throw new ProtocolException(ErrorCode.BadPath, $"Cannot copy '{path}' into itself.");
+            if (src == dst && parent is not null && string.Equals(parent, job.DestinationDir, StringComparison.OrdinalIgnoreCase) && job.Operation == JobOperation.Move)
+                throw new ProtocolException(ErrorCode.Exists, $"'{path}' is already in that folder.");
+        }
+
+        // Fast path: move within one drive of one machine is a rename.
+        if (job.Operation == JobOperation.Move && src == dst && job.SourcePaths.All(p => PathUtil.SameDrive(p, job.DestinationDir)))
+        {
+            await RenameMoveAsync(job, ct);
+            return;
+        }
+
+        var plan = new List<PlanItem>();
+        foreach (var path in job.SourcePaths)
+        {
+            if (PathUtil.IsRoot(path))
+            {
+                // Whole drive: copy its contents into a folder named after the drive ("Next_C" / "PC_C").
+                var folder = $"{(src.Side == Side.Next ? "Next" : "PC")}_{path[0]}";
+                plan.Add(new PlanItem(path, folder, new DirEntry(folder, FatAttributes.Directory, 0, null)));
+                await ExpandAsync(src, path, folder, plan, job, ct);
+                continue;
+            }
+            var entry = await src.StatAsync(path, ct) ?? throw new ProtocolException(ErrorCode.NotFound, $"Not found: {path}");
+            var name = dst.SanitiseName(PathUtil.GetName(path, src.Separator));
+            plan.Add(new PlanItem(path, name, entry));
+            if (entry.IsDirectory)
+                await ExpandAsync(src, path, name, plan, job, ct);
+        }
+
+        job.FilesTotal = plan.Count(p => !p.Entry.IsDirectory);
+        job.BytesTotal = plan.Where(p => !p.Entry.IsDirectory).Sum(p => p.Entry.Size);
+        job.State = TransferState.Running;
+        JobChanged?.Invoke(this, job);
+
+        var copied = new List<PlanItem>();
+        var skippedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var progress = new ProgressTracker(this, job);
+
+        foreach (var item in plan)
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = CombineRelative(dst, job.DestinationDir, item.RelativePath);
+            job.CurrentItem = item.RelativePath;
+
+            if (item.Entry.IsDirectory)
+            {
+                var existing = await dst.StatAsync(target, ct);
+                if (existing is null)
+                    await dst.CreateDirectoryAsync(target, ct);
+                else if (!existing.IsDirectory)
+                    throw new ProtocolException(ErrorCode.Exists, $"A file is in the way of folder '{target}'.");
+                copied.Add(item);
+                continue;
+            }
+
+            if (item.Entry.Size > dst.MaxFileSize)
+            {
+                job._warnings.Add($"Skipped '{item.RelativePath}': too large for {dst.DisplayName}.");
+                Skip(job, item, skippedDirs);
+                continue;
+            }
+
+            var existingFile = await dst.StatAsync(target, ct);
+            if (existingFile is not null)
+            {
+                if (existingFile.IsDirectory)
+                    throw new ProtocolException(ErrorCode.Exists, $"A folder is in the way of file '{target}'.");
+                var resolution = job.ConflictDefault ?? await ConflictResolver(new ConflictInfo(job, item.SourcePath, item.Entry, target, existingFile));
+                if (resolution.ApplyToAll)
+                    job.ConflictDefault = resolution;
+                switch (resolution.Choice)
+                {
+                    case ConflictChoice.Cancel:
+                        throw new OperationCanceledException();
+                    case ConflictChoice.Skip:
+                        Skip(job, item, skippedDirs);
+                        continue;
+                    case ConflictChoice.KeepBoth:
+                        target = await UniqueNameAsync(dst, target, ct);
+                        break;
+                }
+            }
+
+            await progress.FileStartingAsync(item.RelativePath, ct);
+            await CopyFileAsync(item, target, job, progress, ct);
+            job.FilesDone++;
+            copied.Add(item);
+            await progress.FileDoneAsync(ct);
+        }
+
+        if (job.Operation == JobOperation.Move)
+            await DeleteSourcesAsync(job, copied, skippedDirs, ct);
+    }
+
+    private static void Skip(TransferJob job, PlanItem item, HashSet<string> skippedDirs)
+    {
+        job.FilesSkipped++;
+        job.BytesTotal -= item.Entry.Size;
+        // Ancestors of a skipped file must survive a move.
+        var parent = PathUtil.GetParent(item.SourcePath, job.Source.Separator);
+        while (!string.IsNullOrEmpty(parent))
+        {
+            skippedDirs.Add(parent);
+            parent = PathUtil.GetParent(parent, job.Source.Separator);
+        }
+    }
+
+    private async Task ExpandAsync(IFileSystem src, string dir, string relative, List<PlanItem> plan, TransferJob job, CancellationToken ct)
+    {
+        job.CurrentItem = relative;
+        JobChanged?.Invoke(this, job);
+        var children = await src.ListAsync(dir, ct);
+        foreach (var child in children.OrderBy(c => c.IsDirectory).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            var childPath = PathUtil.Combine(dir, child.Name, src.Separator);
+            var childRelative = relative + "/" + job.Destination.SanitiseName(child.Name);
+            plan.Add(new PlanItem(childPath, childRelative, child));
+            if (child.IsDirectory)
+                await ExpandAsync(src, childPath, childRelative, plan, job, ct);
+        }
+    }
+
+    private static string CombineRelative(IFileSystem fs, string baseDir, string relative)
+    {
+        var path = baseDir;
+        foreach (var part in relative.Split('/'))
+            path = PathUtil.Combine(path, part, fs.Separator);
+        return path;
+    }
+
+    private async Task CopyFileAsync(PlanItem item, string target, TransferJob job, ProgressTracker progress, CancellationToken ct)
+    {
+        await using var reader = await job.Source.OpenReadAsync(item.SourcePath, ct);
+        await using var writer = await job.Destination.OpenWriteAsync(target, reader.Size, item.Entry.Modified, ct);
+        var buffer = new byte[BufferSize];
+        var expected = reader.Size;
+        long done = 0;
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var read = await reader.ReadAsync(buffer, ct);
+                if (read == 0)
+                    break;
+                await writer.WriteAsync(buffer.AsMemory(0, read), ct);
+                done += read;
+                await progress.BytesAsync(read, ct);
+            }
+            if (done != expected)
+                job._warnings.Add($"'{item.RelativePath}': size changed during copy ({expected} → {done} bytes).");
+            await writer.CommitAsync(ct);
+        }
+        catch
+        {
+            await writer.AbortAsync();
+            throw;
+        }
+        // Keep byte totals honest if the file size differed from the listing.
+        job.BytesTotal += done - item.Entry.Size;
+    }
+
+    private async Task RenameMoveAsync(TransferJob job, CancellationToken ct)
+    {
+        var fs = job.Source;
+        job.FilesTotal = job.SourcePaths.Count;
+        job.State = TransferState.Running;
+        foreach (var path in job.SourcePaths)
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = PathUtil.Combine(job.DestinationDir, PathUtil.GetName(path, fs.Separator), fs.Separator);
+            job.CurrentItem = path;
+            JobChanged?.Invoke(this, job);
+            var existing = await fs.StatAsync(target, ct);
+            if (existing is not null)
+            {
+                var source = await fs.StatAsync(path, ct) ?? throw new ProtocolException(ErrorCode.NotFound, path);
+                var resolution = job.ConflictDefault ?? await ConflictResolver(new ConflictInfo(job, path, source, target, existing));
+                if (resolution.ApplyToAll)
+                    job.ConflictDefault = resolution;
+                switch (resolution.Choice)
+                {
+                    case ConflictChoice.Cancel:
+                        throw new OperationCanceledException();
+                    case ConflictChoice.Skip:
+                        job.FilesSkipped++;
+                        continue;
+                    case ConflictChoice.KeepBoth:
+                        target = await UniqueNameAsync(fs, target, ct);
+                        break;
+                    case ConflictChoice.Overwrite when existing.IsDirectory || source.IsDirectory:
+                        throw new ProtocolException(ErrorCode.Exists, $"Cannot overwrite folder '{target}' by renaming; use copy.");
+                    case ConflictChoice.Overwrite:
+                        await fs.DeleteFileAsync(target, ct);
+                        break;
+                }
+            }
+            await fs.RenameAsync(path, target, ct);
+            job.FilesDone++;
+        }
+    }
+
+    private async Task DeleteSourcesAsync(TransferJob job, List<PlanItem> copied, HashSet<string> skippedDirs, CancellationToken ct)
+    {
+        var src = job.Source;
+        foreach (var item in copied.Where(i => !i.Entry.IsDirectory))
+        {
+            ct.ThrowIfCancellationRequested();
+            await src.DeleteFileAsync(item.SourcePath, ct);
+        }
+        foreach (var item in copied.Where(i => i.Entry.IsDirectory && !PathUtil.IsRoot(i.SourcePath)).Reverse())
+        {
+            if (skippedDirs.Contains(item.SourcePath))
+                continue;
+            try { await src.DeleteDirectoryAsync(item.SourcePath, ct); }
+            catch (ProtocolException ex) when (ex.Code == ErrorCode.NotEmpty)
+            {
+                job._warnings.Add($"Kept '{item.SourcePath}': not empty.");
+            }
+        }
+    }
+
+    private static async Task<string> UniqueNameAsync(IFileSystem fs, string path, CancellationToken ct)
+    {
+        var dir = PathUtil.GetParent(path, fs.Separator)!;
+        var name = PathUtil.GetName(path, fs.Separator);
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var ext = Path.GetExtension(name);
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = PathUtil.Combine(dir, $"{stem} ({i}){ext}", fs.Separator);
+            if (await fs.StatAsync(candidate, ct) is null)
+                return candidate;
+        }
+        throw new ProtocolException(ErrorCode.Exists, $"No free name for '{path}'.");
+    }
+
+    /// <summary>Throttles UI and Next STATUS updates and keeps an exponentially smoothed rate.</summary>
+    private sealed class ProgressTracker(TransferEngine engine, TransferJob job)
+    {
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private long _lastUiTicks, _lastStatusTicks, _rateBytes, _rateTicks;
+
+        public Task FileStartingAsync(string name, CancellationToken ct)
+        {
+            job.CurrentItem = name;
+            engine.JobChanged?.Invoke(engine, job);
+            return SendStatusAsync(ct);
+        }
+
+        public Task FileDoneAsync(CancellationToken ct)
+        {
+            engine.JobChanged?.Invoke(engine, job);
+            return Task.CompletedTask;
+        }
+
+        public async Task BytesAsync(int count, CancellationToken ct)
+        {
+            job.BytesDone += count;
+            _rateBytes += count;
+            var now = _clock.ElapsedMilliseconds;
+            if (now - _rateTicks >= 500)
+            {
+                var instant = _rateBytes * 1000.0 / (now - _rateTicks);
+                job.BytesPerSecond = job.BytesPerSecond == 0 ? instant : job.BytesPerSecond * 0.7 + instant * 0.3;
+                _rateBytes = 0;
+                _rateTicks = now;
+            }
+            if (now - _lastUiTicks >= 100)
+            {
+                _lastUiTicks = now;
+                engine.JobChanged?.Invoke(engine, job);
+            }
+            if (now - _lastStatusTicks >= 500)
+                await SendStatusAsync(ct);
+        }
+
+        private async Task SendStatusAsync(CancellationToken ct)
+        {
+            _lastStatusTicks = _clock.ElapsedMilliseconds;
+            if (engine.StatusSink is null || (job.Source.Side != Side.Next && job.Destination.Side != Side.Next))
+                return;
+            var notice = new StatusNotice((ushort)job.Id, (ushort)Math.Min(job.FilesDone, ushort.MaxValue), (ushort)Math.Min(job.FilesTotal, ushort.MaxValue),
+                (uint)Math.Min(job.BytesDone, uint.MaxValue), (uint)Math.Min(job.BytesTotal, uint.MaxValue), job.CurrentItem);
+            await engine.StatusSink(job, notice);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _queue.Writer.TryComplete();
+        foreach (var job in Jobs)
+            job.Cancel();
+        await _worker;
+    }
+}

@@ -1,0 +1,402 @@
+using System.Net;
+using System.Net.Sockets;
+using NextTransfer.Core;
+using NextTransfer.Protocol;
+using NextTransfer.Simulator;
+
+namespace NextTransfer.Tests;
+
+/// <summary>Real NextServer + TransferEngine against a SimulatedNext over loopback TCP.</summary>
+public sealed class Rig : IAsyncDisposable
+{
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _simTask;
+
+    public string PcRoot { get; } = Directory.CreateTempSubdirectory("nxft-pc-").FullName;
+    public string SimRoot { get; } = Directory.CreateTempSubdirectory("nxft-sim-").FullName;
+    public NextServer Server { get; } = new(0, -1);
+    public TransferEngine Engine { get; } = new();
+    public LocalFileSystem Local { get; } = new();
+    public SimulatedNext Sim { get; private set; } = null!;
+    public NextConnection Connection { get; private set; } = null!;
+    public NextFileSystem Next => Connection.FileSystem;
+    public UpcallDispatcher Dispatcher { get; private set; } = null!;
+
+    public static async Task<Rig> StartAsync(SimulatorOptions? options = null)
+    {
+        var rig = new Rig();
+        foreach (var d in new[] { "C", "D" })
+            Directory.CreateDirectory(Path.Combine(rig.SimRoot, d));
+
+        var connected = new TaskCompletionSource<NextConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Server.Connected += (_, c) =>
+        {
+            rig.Dispatcher = new UpcallDispatcher(rig.Local, rig.Engine, c);
+            rig.Dispatcher.Attach();
+            rig.Engine.StatusSink = (_, s) => c.SendStatusAsync(s);
+            connected.TrySetResult(c);
+        };
+        rig.Server.Start();
+
+        rig.Sim = new SimulatedNext(rig.SimRoot, options);
+        await rig.Sim.ConnectAsync("127.0.0.1", rig.Server.TcpPort);
+        rig._simTask = rig.Sim.RunAsync(rig._cts.Token);
+        rig.Connection = await connected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        return rig;
+    }
+
+    public string SimPath(string nextPath) => Path.Combine(SimRoot, nextPath[0].ToString(), nextPath[3..].Replace('/', '\\'));
+
+    public string PcPath(params string[] parts) => Path.Combine([PcRoot, .. parts]);
+
+    public static byte[] RandomBytes(int size, int seed)
+    {
+        var data = new byte[size];
+        new Random(seed).NextBytes(data);
+        return data;
+    }
+
+    public async Task<TransferJob> RunAsync(JobOperation op, IFileSystem src, string[] paths, IFileSystem dst, string dir)
+    {
+        var job = Engine.Enqueue(op, src, paths, dst, dir);
+        var deadline = DateTime.UtcNow.AddSeconds(120);
+        while (job.State is TransferState.Queued or TransferState.Planning or TransferState.Running)
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException($"Job stuck in {job.State}");
+            await Task.Delay(10);
+        }
+        return job;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Engine.DisposeAsync();
+        await Server.DisposeAsync();
+        await _cts.CancelAsync();
+        if (_simTask is not null)
+            await _simTask;
+        await Sim.DisposeAsync();
+        foreach (var dir in new[] { PcRoot, SimRoot })
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+}
+
+public class IntegrationTests
+{
+    private static void AssertTreesEqual(string expected, string actual)
+    {
+        var e = Directory.EnumerateFileSystemEntries(expected, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(expected, p)).Order().ToList();
+        var a = Directory.EnumerateFileSystemEntries(actual, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(actual, p)).Order().ToList();
+        Assert.Equal(e, a);
+        foreach (var rel in e.Where(r => File.Exists(Path.Combine(expected, r))))
+            Assert.Equal(File.ReadAllBytes(Path.Combine(expected, rel)), File.ReadAllBytes(Path.Combine(actual, rel)));
+    }
+
+    private static void SeedTree(string root)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "sub", "deeper"));
+        Directory.CreateDirectory(Path.Combine(root, "empty"));
+        File.WriteAllBytes(Path.Combine(root, "a.bin"), Rig.RandomBytes(70_000, 1));
+        File.WriteAllBytes(Path.Combine(root, "zero.txt"), []);
+        File.WriteAllBytes(Path.Combine(root, "sub", "b.tap"), Rig.RandomBytes(2048, 2)); // exactly one chunk
+        File.WriteAllBytes(Path.Combine(root, "sub", "deeper", "c.nex"), Rig.RandomBytes(5000, 3));
+    }
+
+    [Fact]
+    public async Task Handshake_Drives_And_List()
+    {
+        await using var rig = await Rig.StartAsync();
+        Assert.Equal("NXFT-SIM 0.1", rig.Connection.Info.AppVersion);
+
+        var drives = await rig.Next.GetDrivesAsync();
+        Assert.Equal(['C', 'D'], drives.Select(d => d.Letter));
+
+        File.WriteAllText(rig.SimPath("C:/hello.txt"), "hi");
+        Directory.CreateDirectory(rig.SimPath("C:/GAMES"));
+        var list = await rig.Next.ListAsync("C:/");
+        Assert.Contains(list, e => e.Name == "GAMES" && e.IsDirectory);
+        Assert.Contains(list, e => e.Name == "hello.txt" && e.Size == 2);
+    }
+
+    [Fact]
+    public async Task List_LargeDirectory_Paginates()
+    {
+        await using var rig = await Rig.StartAsync();
+        var dir = rig.SimPath("C:/MANY");
+        Directory.CreateDirectory(dir);
+        for (var i = 0; i < 600; i++)
+            File.WriteAllText(Path.Combine(dir, $"file with a long name number {i:D4}.txt"), "x");
+        Assert.Equal(600, (await rig.Next.ListAsync("C:/MANY")).Count);
+    }
+
+    [Fact]
+    public async Task CopyFolder_PcToNext_And_Back_IsIdentical()
+    {
+        await using var rig = await Rig.StartAsync();
+        var src = rig.PcPath("tree");
+        SeedTree(src);
+
+        var up = await rig.RunAsync(JobOperation.Copy, rig.Local, [src], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, up.State);
+        Assert.Equal(4, up.FilesDone);
+        AssertTreesEqual(src, rig.SimPath("C:/tree"));
+
+        Directory.CreateDirectory(rig.PcPath("back"));
+        var down = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/tree"], rig.Local, rig.PcPath("back"));
+        Assert.Equal(TransferState.Completed, down.State);
+        AssertTreesEqual(src, rig.PcPath("back", "tree"));
+        Assert.Empty(Directory.EnumerateFiles(rig.PcRoot, "*.nxft-part", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Copy_PreservesTimestamps_ToTwoSeconds()
+    {
+        await using var rig = await Rig.StartAsync();
+        var file = rig.PcPath("stamp.bin");
+        File.WriteAllBytes(file, [1, 2, 3]);
+        var when = new DateTime(2019, 6, 15, 10, 20, 31);
+        File.SetLastWriteTime(file, when);
+
+        await rig.RunAsync(JobOperation.Copy, rig.Local, [file], rig.Next, "D:/");
+        Assert.Equal(when.AddSeconds(-1), File.GetLastWriteTime(rig.SimPath("D:/stamp.bin")));
+    }
+
+    [Fact]
+    public async Task Copy_WithLineNoise_StillIdentical()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { CorruptInbound = 0.03, CorruptOutbound = 0.03, DropReply = 0.02, Seed = 99 });
+        var src = rig.PcPath("noisy");
+        SeedTree(src);
+        File.WriteAllBytes(Path.Combine(src, "big.bin"), Rig.RandomBytes(300_000, 4));
+
+        var up = await rig.RunAsync(JobOperation.Copy, rig.Local, [src], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, up.State);
+        AssertTreesEqual(src, rig.SimPath("C:/noisy"));
+
+        Directory.CreateDirectory(rig.PcPath("out"));
+        var down = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/noisy"], rig.Local, rig.PcPath("out"));
+        Assert.Equal(TransferState.Completed, down.State);
+        AssertTreesEqual(src, rig.PcPath("out", "noisy"));
+
+        Assert.True(rig.Connection.Link.Statistics.Retries > 0, "fault injection should have forced retries");
+    }
+
+    [Fact]
+    public async Task Move_NextToPc_RemovesSource()
+    {
+        await using var rig = await Rig.StartAsync();
+        SeedTree(rig.SimPath("C:/mv"));
+        var reference = rig.PcPath("ref");
+        SeedTree(reference);
+
+        var job = await rig.RunAsync(JobOperation.Move, rig.Next, ["C:/mv"], rig.Local, rig.PcRoot);
+        Assert.Equal(TransferState.Completed, job.State);
+        AssertTreesEqual(reference, rig.PcPath("mv"));
+        Assert.False(Directory.Exists(rig.SimPath("C:/mv")));
+    }
+
+    [Fact]
+    public async Task Move_WithinNextDrive_IsRename()
+    {
+        await using var rig = await Rig.StartAsync();
+        SeedTree(rig.SimPath("C:/a"));
+        Directory.CreateDirectory(rig.SimPath("C:/b"));
+
+        var before = rig.Connection.Link.Statistics.FramesSent;
+        var job = await rig.RunAsync(JobOperation.Move, rig.Next, ["C:/a"], rig.Next, "C:/b");
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.True(Directory.Exists(rig.SimPath("C:/b/a/sub/deeper")));
+        Assert.True(rig.Connection.Link.Statistics.FramesSent - before < 10, "should be a rename, not a copy");
+    }
+
+    [Fact]
+    public async Task Copy_WithinNext_AcrossDrives()
+    {
+        await using var rig = await Rig.StartAsync();
+        SeedTree(rig.SimPath("C:/x"));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/x"], rig.Next, "D:/");
+        Assert.Equal(TransferState.Completed, job.State);
+        AssertTreesEqual(rig.SimPath("C:/x"), rig.SimPath("D:/x"));
+    }
+
+    [Fact]
+    public async Task CopyIntoItself_Fails()
+    {
+        await using var rig = await Rig.StartAsync();
+        Directory.CreateDirectory(rig.SimPath("C:/a/b"));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/a"], rig.Next, "C:/a/b");
+        Assert.Equal(TransferState.Failed, job.State);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.Skip, "old")]
+    [InlineData(ConflictChoice.Overwrite, "new")]
+    public async Task Conflicts_Resolved(ConflictChoice choice, string expected)
+    {
+        await using var rig = await Rig.StartAsync();
+        File.WriteAllText(rig.SimPath("C:/f.txt"), "old");
+        File.WriteAllText(rig.PcPath("f.txt"), "new");
+        var asked = 0;
+        rig.Engine.ConflictResolver = _ => { asked++; return Task.FromResult(new ConflictResolution(choice)); };
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("f.txt")], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.Equal(1, asked);
+        Assert.Equal(expected, File.ReadAllText(rig.SimPath("C:/f.txt")));
+    }
+
+    [Fact]
+    public async Task Conflict_KeepBoth_CreatesNumberedCopy()
+    {
+        await using var rig = await Rig.StartAsync();
+        File.WriteAllText(rig.SimPath("C:/f.txt"), "old");
+        File.WriteAllText(rig.PcPath("f.txt"), "new");
+        rig.Engine.ConflictResolver = _ => Task.FromResult(new ConflictResolution(ConflictChoice.KeepBoth));
+
+        await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("f.txt")], rig.Next, "C:/");
+        Assert.Equal("new", File.ReadAllText(rig.SimPath("C:/f (2).txt")));
+    }
+
+    [Fact]
+    public async Task NonLatin1Names_AreSanitisedForNext()
+    {
+        await using var rig = await Rig.StartAsync();
+        File.WriteAllText(rig.PcPath("café ☃.txt"), "x");
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("café ☃.txt")], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.True(File.Exists(rig.SimPath("C:/café _.txt")));
+    }
+
+    [Fact]
+    public async Task WholeDrive_CopiesIntoNamedFolder()
+    {
+        await using var rig = await Rig.StartAsync();
+        SeedTree(rig.SimPath("D:/"));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/"], rig.Local, rig.PcRoot);
+        Assert.Equal(TransferState.Completed, job.State);
+        AssertTreesEqual(rig.SimPath("D:/"), rig.PcPath("Next_D"));
+    }
+
+    [Fact]
+    public async Task Upcalls_BrowsePc_And_SubmitJob_WithStatus()
+    {
+        await using var rig = await Rig.StartAsync();
+        File.WriteAllBytes(rig.PcPath("upload.bin"), Rig.RandomBytes(10_000, 5));
+
+        var listing = await rig.Sim.UpcallAsync(MessageType.PcList, Messages.EncodeListRequest(0, rig.PcRoot)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MessageType.PcList.ResponseOf(), listing.Type);
+        Assert.Contains(Messages.DecodeListPage(listing.Payload.Span).Entries, e => e.Name == "upload.bin");
+
+        var statuses = new List<StatusNotice>();
+        rig.Sim.StatusReceived += (_, s) => { lock (statuses) statuses.Add(s); };
+        var reply = await rig.Sim.UpcallAsync(MessageType.Job,
+            Messages.EncodeJob(new JobRequest(JobOperation.Copy, Side.Pc, Side.Next, "C:/", [rig.PcPath("upload.bin")]))).WaitAsync(TimeSpan.FromSeconds(10));
+        var jobId = Messages.DecodeU16(reply.Payload.Span);
+
+        await rig.Engine.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(TransferState.Completed, rig.Engine.Jobs.Single(j => j.Id == jobId).State);
+        Assert.Equal(File.ReadAllBytes(rig.PcPath("upload.bin")), File.ReadAllBytes(rig.SimPath("C:/upload.bin")));
+        lock (statuses) Assert.Contains(statuses, s => s.JobId == jobId);
+    }
+
+    [Fact]
+    public async Task UpcallError_IsReturnedToNext()
+    {
+        await using var rig = await Rig.StartAsync();
+        var reply = await rig.Sim.UpcallAsync(MessageType.PcList, Messages.EncodeListRequest(0, rig.PcPath("missing"))).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MessageType.Error, reply.Type);
+        Assert.Equal(ErrorCode.NotFound, Messages.DecodeError(reply.Payload.Span).Code);
+    }
+
+    [Fact]
+    public async Task Cancel_AbortsAndLeavesNoPartialFile()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
+        File.WriteAllBytes(rig.SimPath("C:/slow.bin"), Rig.RandomBytes(200_000, 6));
+        var job = rig.Engine.Enqueue(JobOperation.Copy, rig.Next, ["C:/slow.bin"], rig.Local, rig.PcRoot);
+        while (job.BytesDone == 0)
+            await Task.Delay(10);
+        job.Cancel();
+        await rig.Engine.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(TransferState.Cancelled, job.State);
+        Assert.Empty(Directory.EnumerateFiles(rig.PcRoot));
+    }
+
+    [Fact]
+    public async Task Throttled_115200_IsRoughlyTenKBps()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
+        File.WriteAllBytes(rig.SimPath("C:/t.bin"), Rig.RandomBytes(40_000, 7));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/t.bin"], rig.Local, rig.PcRoot);
+        sw.Stop();
+        Assert.Equal(TransferState.Completed, job.State);
+        var rate = 40_000 / sw.Elapsed.TotalSeconds;
+        Assert.InRange(rate, 6_000, 11_520); // line rate is 11.52 KB/s; framing + stop-and-wait cost some
+    }
+
+    [Fact]
+    public async Task SetBaud_SwitchesAndEchoVerifies()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
+        var ok = await rig.Connection.SetBaudAsync(921600);
+        Assert.True(ok);
+        Assert.Equal(921600, rig.Sim.Baud);
+    }
+
+    [Fact]
+    public async Task Discovery_RepliesWithTcpPort()
+    {
+        await using var server = new NextServer(0, 0);
+        server.Start();
+        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await udp.SendAsync(Messages.EncodeDiscoveryQuery(), new IPEndPoint(IPAddress.Loopback, server.DiscoveryPort));
+        var datagram = await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var reply = Messages.DecodeDiscoveryReply(datagram.Buffer);
+        Assert.NotNull(reply);
+        Assert.Equal(server.TcpPort, reply.Port);
+    }
+
+    [Fact]
+    public async Task LinkLoss_FailsJob_AndCleansUp()
+    {
+        var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
+        await using var _ = rig;
+        File.WriteAllBytes(rig.SimPath("C:/lost.bin"), Rig.RandomBytes(200_000, 8));
+        var job = rig.Engine.Enqueue(JobOperation.Copy, rig.Next, ["C:/lost.bin"], rig.Local, rig.PcRoot);
+        while (job.BytesDone == 0)
+            await Task.Delay(10);
+        await rig.Sim.DisposeAsync();
+        await rig.Engine.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(TransferState.Failed, job.State);
+        Assert.Empty(Directory.EnumerateFiles(rig.PcRoot));
+    }
+}
+
+public class PathUtilTests
+{
+    [Theory]
+    [InlineData("C:/GAMES/x.nex", '/', "C:/GAMES")]
+    [InlineData("C:/GAMES", '/', "C:/")]
+    [InlineData("C:/", '/', "")]
+    [InlineData(@"D:\a\b", '\\', @"D:\a")]
+    public void GetParent(string path, char sep, string expected) => Assert.Equal(expected, PathUtil.GetParent(path, sep));
+
+    [Fact]
+    public void Breadcrumbs_BuildCumulativePaths()
+    {
+        var crumbs = PathUtil.Breadcrumbs("C:/GAMES/Puzzle", "Next", '/');
+        Assert.Equal(["Next", "C:", "GAMES", "Puzzle"], crumbs.Select(c => c.Label));
+        Assert.Equal(["", "C:/", "C:/GAMES", "C:/GAMES/Puzzle"], crumbs.Select(c => c.Path));
+    }
+
+    [Fact]
+    public void IsSameOrBeneath_RespectsSegmentBoundaries()
+    {
+        Assert.True(PathUtil.IsSameOrBeneath("C:/a/b", "C:/a", '/'));
+        Assert.False(PathUtil.IsSameOrBeneath("C:/ab", "C:/a", '/'));
+    }
+}

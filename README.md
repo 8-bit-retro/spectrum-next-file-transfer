@@ -1,0 +1,46 @@
+# Spectrum Next File Transfer (NXFT)
+
+Wi-Fi file transfer between a Windows PC and a ZX Spectrum Next (KS1/KS2/KS3) via the Next's ESP8266 ESP-01.
+
+- **PC app** — WPF (.NET 11), Explorer-style dual pane (PC | Next), breadcrumbs, multi-select, drag & drop,
+  transfer queue.
+- **Next app** — `NXFT.NEX` (z88dk C + asm), its own dual-pane browser (Next | PC); can browse the PC and
+  start transfers from the Next.
+
+Both speak one protocol: [docs/protocol.md](docs/protocol.md). Plan: [docs/plan.md](docs/plan.md).
+Progress and handover notes: [docs/status.md](docs/status.md).
+
+## Layout
+
+```
+docs/          protocol spec, plan, status
+pc/            .NET solution (NextTransfer.slnx)
+  src/NextTransfer.Protocol    frame codec, CRC-16/32, message encoders (no I/O)
+  src/NextTransfer.Core        LocalFileSystem, NextFileSystem, NextLink, NextServer, TransferEngine
+  src/NextTransfer.Simulator   fake Next (console app) for development without hardware
+  tests/NextTransfer.Tests     unit + integration tests (xUnit)
+next/          Next-side program (not started)
+tools/         build/run scripts (empty)
+```
+
+## Build and test
+
+Requires .NET SDK 11.
+
+```powershell
+cd pc
+dotnet build
+dotnet test          # ~1.5 min; integration tests run the simulator over loopback TCP
+```
+
+## Run the simulator
+
+```powershell
+cd pc
+dotnet run --project src/NextTransfer.Simulator -- --baud 115200
+# options: --root DIR  --host H | --discover  --port N  --baud N (0 = unthrottled)
+#          --corrupt P  --drop P  --chunk N
+```
+
+It connects to the PC app on TCP 2350, retrying every 2 s, and serves `%TEMP%\nxft-sim\{C,D,M}` as Next
+drives, filling them with sample files on first run.

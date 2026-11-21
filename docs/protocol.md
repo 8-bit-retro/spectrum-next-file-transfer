@@ -1,0 +1,141 @@
+# NXFT link protocol — version 1
+
+Single source of truth for the PC app (`pc/src/NextTransfer.Protocol`) and the Next app (`next/src/proto.c`).
+All multi-byte integers are **little-endian**.
+
+## 1. Transport
+
+| Item | Value |
+|---|---|
+| Discovery | UDP port **2351** (broadcast) |
+| Link | TCP port **2350**, PC = server, Next = client |
+| ESP mode | `AT+CIPMUX=0`, `AT+CIPMODE=1`, `AT+CIPSEND` (transparent) |
+| UART | 8N1, no hardware flow control (ESP-01 exposes no RTS/CTS) |
+| Next CPU | 28 MHz for the lifetime of the app (nextreg 0x07 saved/restored) |
+
+### 1.1 Discovery
+
+1. Next → broadcast `255.255.255.255:2351`: ASCII `NXFT?` followed by protocol version (u8).
+2. PC → unicast reply to sender: ASCII `NXFT!`, protocol version (u8), IPv4 (4 bytes, network order),
+   TCP port (u16), host name (str, see §2.2).
+3. Next connects to the given IPv4/port. If no reply in 3 s (three attempts), the Next uses the IP in
+   `C:/SYS/NXFT.CFG`, or asks the user.
+
+### 1.2 Connection sequence (Next side)
+
+```
+AT            -> OK                (probe; reset ESP via nextreg 0x02 if silent)
+ATE0          -> OK
+AT+CIFSR      -> +CIFSR:STAIP,"a.b.c.d"
+(discovery)
+AT+CIPMUX=0   -> OK
+AT+CIPSTART="TCP","<ip>",2350 -> CONNECT / OK
+AT+CIPMODE=1  -> OK
+AT+CIPSEND    -> OK, '>'           now transparent
+```
+
+Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The TCP link stays open.
+
+## 2. Framing
+
+```
++------+------+-----+---------+-----------------+---------+
+| 0xA5 | type | seq | len u16 | payload[len]    | crc u16 |
++------+------+-----+---------+-----------------+---------+
+```
+
+* `crc` = CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no xorout) over
+  `type, seq, len, payload` (SOF excluded).
+* `len` ≤ **4352** (`MaxPayload`). Receivers resynchronise by hunting for `0xA5`, rejecting frames whose
+  `len` exceeds `MaxPayload` or whose CRC fails.
+* The data chunk size (`ChunkSize`) is negotiated in `HELLO`; default 2048, max 4096.
+
+### 2.1 Roles and sequencing
+
+* **The PC is master.** Only the PC originates requests on the link, except for *upcalls* (§4), which
+  the Next may only send **as the reply to a `PING`**. The stream therefore never carries two
+  outstanding requests.
+* The PC increments `seq` (mod 256) for every new request and repeats the same `seq` on a retry.
+* Response `type` = request `type | 0x80`, same `seq`. Errors use `ERROR` (0xFF), same `seq`.
+* **Idempotent retries:** if the Next receives a request whose `seq` equals that of the last request it
+  completed, it re-sends the cached reply without executing it again (protects `WRITE`, `MKDIR`…).
+* On CRC failure the receiver may send `NAK` (0xFE, `seq` = 0, empty) to trigger an early retry.
+* **No bytes may arrive while the Next is busy with SD I/O.** The Next fully receives a request into
+  RAM, performs any SD read/write, and only then sends its reply; the PC never sends the next request
+  before that reply. This is the software substitute for RTS/CTS.
+* `HELLO` resets Next-side state: all open handles are closed (open write handles are aborted).
+* PC retry policy: timeout = `2 × wire time + 750 ms`, up to 8 attempts, then the link is reset.
+
+### 2.2 Field encodings
+
+| Name | Encoding |
+|---|---|
+| `str` | u8 length + bytes, ISO-8859-1. Max 255. PC replaces unrepresentable chars with `_`. |
+| Next path | `C:/GAMES/foo.nex` — drive letter, colon, `/` separators. |
+| PC path | Native Windows path (`C:\Users\x`), shown verbatim on the Next. |
+| `attr` | FAT attribute byte: 0x01 RO, 0x02 hidden, 0x04 system, 0x10 directory, 0x20 archive |
+| `fdate`,`ftime` | FAT date/time words (date: y-1980<<9 \| m<<5 \| d; time: h<<11 \| m<<5 \| s/2) |
+
+## 3. PC → Next requests
+
+| Type | Name | Request payload | Response payload |
+|---|---|---|---|
+| 0x01 | HELLO | ver u8, chunk u16 (proposed) | ver u8, chunk u16 (accepted), maxPayload u16, app str, core str, machine u8 (board id) |
+| 0x02 | PING | — | `PONG` (0x82, empty) **or** an upcall frame (§4) |
+| 0x03 | DRIVES | — | n u8, n × { letter u8, flags u8, totalKiB u32, freeKiB u32, label str } |
+| 0x04 | LIST | offset u16, path str | more u8, n u8, n × entry |
+| 0x05 | STAT | path str | entry (name = leaf name) |
+| 0x06 | MKDIR | path str | — |
+| 0x07 | DELETE | path str | — |
+| 0x08 | RMDIR | path str | — (fails `NotEmpty` unless empty) |
+| 0x09 | RENAME | from str, to str | — (same drive only) |
+| 0x0A | OPEN_READ | path str | handle u8, size u32 |
+| 0x0B | READ | handle u8, length u16 | data (shorter than `length` only at EOF) |
+| 0x0C | OPEN_WRITE | size u32, fdate u16, ftime u16, path str | handle u8 |
+| 0x0D | WRITE | handle u8, data | written u16 |
+| 0x0E | CLOSE | handle u8, mode u8 (0 commit, 1 abort) | — (abort on a write handle deletes the file) |
+| 0x0F | CRC32 | path str | crc u32 (CRC-32/ISO-HDLC) |
+| 0x10 | SET_BAUD | baud u32 | — (sent at old rate, then §5) |
+| 0x11 | ECHO | data | same data |
+| 0x12 | STATUS | jobId u16, filesDone u16, filesTotal u16, bytesDone u32, bytesTotal u32, name str | — |
+| 0x13 | BYE | — | — (Next leaves transparent mode and closes) |
+
+`entry` = attr u8, size u32, fdate u16, ftime u16, name str.
+Drive `flags`: 0x01 read-only, 0x02 removable, 0x04 RAM drive.
+`LIST` packs as many entries as fit in `MaxPayload`; `more` = 1 if the PC must request again with
+`offset += n`. Entries `.` and `..` are never sent.
+
+## 4. Upcalls (Next → PC, only as the reply to `PING`)
+
+| Type | Name | Upcall payload | PC response (type \| 0x80) |
+|---|---|---|---|
+| 0x40 | PC_DRIVES | — | as `DRIVES` response |
+| 0x41 | PC_LIST | offset u16, path str | as `LIST` response |
+| 0x42 | JOB | op u8 (0 copy, 1 move), srcSide u8, dstSide u8, dstDir str, n u8, n × path str | jobId u16 |
+| 0x43 | CANCEL | jobId u16 | — |
+
+Side: 0 = Next, 1 = PC. The PC executes every job with its own transfer engine, sending `STATUS` to the
+Next once per file and at most twice per second, so the Next UI can show progress.
+
+## 5. Baud change
+
+1. PC sends `SET_BAUD(b)`; Next replies OK at the current rate.
+2. Next leaves transparent mode, sends `AT+UART_CUR=b,8,1,0,0`, reprograms its UART prescaler for the
+   current video timing, probes with `AT`. On failure it reverts both and re-probes at the old rate.
+3. Next re-enters transparent mode (`AT+CIPSEND`) and waits for the PC.
+4. PC waits 3 s, then sends `ECHO` with 4 KiB of pseudo-random data. Pass → rate kept. Fail (after
+   retries) → PC sends `SET_BAUD(previous)`. The Next independently reverts if it receives no valid
+   frame within 6 s of re-entering transparent mode.
+5. Probe ladder: 115200 → 230400 → 460800 → 921600 → 2000000. Highest clean rate is stored in
+   `C:/SYS/NXFT.CFG`. More than 5 % retried frames in a 64-frame window → step down one rate.
+
+## 6. Errors (`ERROR` 0xFF payload: code u8, message str)
+
+| Code | Name | Code | Name |
+|---|---|---|---|
+| 1 | NotFound | 7 | NotEmpty |
+| 2 | Exists | 8 | Io |
+| 3 | AccessDenied | 9 | Unsupported |
+| 4 | DiskFull | 10 | BadFrame |
+| 5 | BadPath | 11 | Busy |
+| 6 | BadHandle | 12 | Cancelled |
