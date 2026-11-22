@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-22 (phase 5, awaiting hardware test). Branch: `feature/phase5-next-ui` (from `feature/phase4-next-comms`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-22 (phase 5 done). Branch: `feature/phase5-next-ui` (from `feature/phase4-next-comms`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -10,8 +10,8 @@ Last updated: 2026-11-22 (phase 5, awaiting hardware test). Branch: `feature/pha
 | 2 | Core (link, server, file systems, transfer engine), Simulator, integration tests | **Done** — 49/49 tests pass |
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
-| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Built** — PC side tested (52/52); Next UI checked in CSpect (render, keys, prompts); **hardware test pending** |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) |
+| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) — **next** |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -174,8 +174,18 @@ for reset/video).
 **Checked in CSpect 4.5.1** (emulator build, keys injected as CAPS SHIFT+digit, since CSpect ignores
 injected PC arrows): the tilemap text mode renders correctly; palette, divider, key bar, drive list,
 cursor movement, ENTER into a drive, mkdir prompt and line editor, BREAK prompt. CSpect's host-folder
-esxDOS returns empty listings and its mkdir silently does nothing, so SD and link behaviour is
-**unverified until the hardware test**.
+esxDOS returns empty listings and its mkdir silently does nothing.
+
+**Verified on the real Next** (same setup as phase 4), all passed:
+- start-up screen, fully visible on the user's monitor
+- PC drives listed automatically
+- Next and PC navigation
+- multi-select copy Next→PC and PC→Next, with progress and refresh at job end
+- conflict policy overwrite
+- K / R / D on both sides (PC delete → Recycle Bin)
+- X cancels a running job
+- automatic reconnect after the PC app restarts
+- BREAK → Y returns cleanly to NextZXOS
 
 **Deferred:** mouse (moved to phase 7), Shift-range selection, Next→Next / PC→PC copies from the Next
 UI. Rendering is not yet budgeted per frame: fine at 115200, to revisit for phase 6's higher rates
