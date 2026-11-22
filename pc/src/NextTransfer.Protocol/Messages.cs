@@ -70,6 +70,16 @@ public sealed record JobRequest(JobOperation Operation, Side Source, Side Destin
 
 public sealed record ErrorPayload(ErrorCode Code, string Message);
 
+/// <summary>
+/// STATS reply (phase 6): the Next's request timing in raster-line ticks (<see cref="TicksPerSecond"/>), see protocol.md §3.
+/// </summary>
+public sealed record NextStats(byte Fps, ushort LinesPerFrame, uint Requests, uint Rx, uint Gap, uint Work, uint Sd, uint Tx, uint Ui,
+    uint BytesIn, uint BytesOut, ushort CrcErrors, ushort Retries)
+{
+    public double TicksPerSecond => (double)Fps * LinesPerFrame;
+    public TimeSpan ToTime(uint ticks) => TimeSpan.FromSeconds(TicksPerSecond > 0 ? ticks / TicksPerSecond : 0);
+}
+
 public sealed record DiscoveryReply(byte Version, IPAddress Address, ushort Port, string HostName);
 
 /// <summary>Encoders and decoders for every payload defined in docs/protocol.md.</summary>
@@ -245,6 +255,26 @@ public static class Messages
     public static byte DecodeU8(ReadOnlySpan<byte> p) => new PayloadReader(p).U8();
     public static ushort DecodeU16(ReadOnlySpan<byte> p) => new PayloadReader(p).U16();
     public static uint DecodeU32(ReadOnlySpan<byte> p) => new PayloadReader(p).U32();
+
+    // --- STATS ---
+    public const byte StatsVersion = 1;
+
+    public static byte[] EncodeStatsRequest(bool reset) => [(byte)(reset ? 1 : 0)];
+
+    public static bool DecodeStatsRequest(ReadOnlySpan<byte> p) => p.Length > 0 && (p[0] & 1) != 0;
+
+    public static byte[] EncodeStats(NextStats m) =>
+        new PayloadWriter().U8(StatsVersion).U8(m.Fps).U16(m.LinesPerFrame).U32(m.Requests).U32(m.Rx).U32(m.Gap).U32(m.Work)
+            .U32(m.Sd).U32(m.Tx).U32(m.Ui).U32(m.BytesIn).U32(m.BytesOut).U16(m.CrcErrors).U16(m.Retries).ToArray();
+
+    public static NextStats DecodeStats(ReadOnlySpan<byte> p)
+    {
+        var r = new PayloadReader(p);
+        var version = r.U8();
+        if (version != StatsVersion)
+            throw new ProtocolException(ErrorCode.Unsupported, $"STATS version {version} not understood.");
+        return new NextStats(r.U8(), r.U16(), r.U32(), r.U32(), r.U32(), r.U32(), r.U32(), r.U32(), r.U32(), r.U32(), r.U32(), r.U16(), r.U16());
+    }
 
     // --- STATUS ---
     public static byte[] EncodeStatus(StatusNotice m) =>

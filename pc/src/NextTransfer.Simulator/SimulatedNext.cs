@@ -349,6 +349,9 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
             case MessageType.Bye:
                 return [];
 
+            case MessageType.Stats:
+                return Messages.EncodeStats(new NextStats(50, 312, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+
             default:
                 throw new ProtocolException(ErrorCode.Unsupported, $"Unknown request 0x{(byte)type:X2}");
         }

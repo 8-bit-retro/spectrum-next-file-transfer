@@ -76,6 +76,20 @@ public sealed class NextConnection : IAsyncDisposable
         catch (ProtocolException) { }
     }
 
+    /// <summary>Reads (and optionally resets) the Next's request timing; null if this NXFT build has no STATS.</summary>
+    public async Task<NextStats?> GetStatsAsync(bool reset, CancellationToken ct = default)
+    {
+        try
+        {
+            var reply = await Link.RequestAsync(MessageType.Stats, Messages.EncodeStatsRequest(reset), ct);
+            return Messages.DecodeStats(reply.Payload.Span);
+        }
+        catch (ProtocolException ex) when (ex.Code is ErrorCode.Unsupported or ErrorCode.BadFrame)
+        {
+            return null;
+        }
+    }
+
     public async Task<bool> SetBaudAsync(int baud, CancellationToken ct = default)
     {
         await Link.RequestAsync(MessageType.SetBaud, Messages.EncodeU32((uint)baud), ct);

@@ -39,6 +39,7 @@ public enum MessageType : byte
     Echo = 0x11,
     Status = 0x12,
     Bye = 0x13,
+    Stats = 0x14,
 
     // Next -> PC upcalls (only as the reply to Ping)
     PcDrives = 0x40,

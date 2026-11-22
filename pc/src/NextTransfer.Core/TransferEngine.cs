@@ -83,6 +83,10 @@ public sealed class TransferEngine : IAsyncDisposable
     /// <summary>Receives throttled progress (≤2/s plus once per file); used to update the Next's own UI.</summary>
     public Func<TransferJob, StatusNotice, Task>? StatusSink { get; set; }
 
+    /// <summary>Awaited before a job runs and after it ends (before the final STATUS); exceptions are ignored.</summary>
+    public Func<TransferJob, Task>? JobStarting { get; set; }
+    public Func<TransferJob, Task>? JobEnded { get; set; }
+
     public event EventHandler<TransferJob>? JobAdded;
     public event EventHandler<TransferJob>? JobChanged;
 
@@ -124,6 +128,7 @@ public sealed class TransferEngine : IAsyncDisposable
                 await SendFinalStatusAsync(job);
                 continue;
             }
+            await InvokeHookAsync(JobStarting, job);
             try
             {
                 await RunAsync(job, job.Cancellation.Token);
@@ -140,8 +145,17 @@ public sealed class TransferEngine : IAsyncDisposable
             }
             job.CurrentItem = string.Empty;
             JobChanged?.Invoke(this, job);
+            await InvokeHookAsync(JobEnded, job);
             await SendFinalStatusAsync(job);
         }
+    }
+
+    private static async Task InvokeHookAsync(Func<TransferJob, Task>? hook, TransferJob job)
+    {
+        if (hook is null)
+            return;
+        try { await hook(job); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 
     private static bool InvolvesNext(TransferJob job) => job.Source.Side == Side.Next || job.Destination.Side == Side.Next;

@@ -207,7 +207,7 @@ uint8_t rpc_dispatch(void)
     struct handle *h;
     uint8_t i, mode;
     uint16_t n, want;
-    uint32_t v;
+    uint32_t v, t0;
 
     if (type & MT_RESPONSE)
         return RPC_CONTINUE;      /* a late answer to an upcall we stopped waiting for */
@@ -365,7 +365,9 @@ uint8_t rpc_dispatch(void)
         }
         if (want > MAX_CHUNK)
             want = MAX_CHUNK;
+        t0 = now_ticks();
         len = esx_f_read(h->esx, out, want);
+        prof_add(&prof.sd, t0);
         if (errno) {
             len = 0;
             err = fs_error();
@@ -382,7 +384,9 @@ uint8_t rpc_dispatch(void)
             break;
         }
         want = (uint16_t)(rend - rp);
+        t0 = now_ticks();
         n = esx_f_write(h->esx, (void *)rp, want);
+        prof_add(&prof.sd, t0);
         if (errno || n != want) {
             err = errno ? fs_error() : E_DISKFULL;
             break;
@@ -454,6 +458,24 @@ uint8_t rpc_dispatch(void)
         result = RPC_BYE;
         scr_event("PC said goodbye");
         break;
+
+    case MT_STATS: {
+        /* ver, fps, lines per frame, then the prof counters, bytes and link errors. */
+        uint8_t reset = rp < rend ? *rp & 1 : 0;
+        out[0] = 1;
+        out[1] = FPS;
+        *(uint16_t *)&out[2] = prof_lpf;
+        memcpy(&out[4], &prof, sizeof prof);
+        len = 4 + sizeof prof;
+        *(uint32_t *)&out[len] = stats.bytes_in;
+        *(uint32_t *)&out[len + 4] = stats.bytes_out;
+        *(uint16_t *)&out[len + 8] = stats.crc_errors;
+        *(uint16_t *)&out[len + 10] = stats.retries;
+        len += 12;
+        if (reset)
+            prof_reset();
+        break;
+    }
 
     case MT_SETBAUD:
         err = E_UNSUPPORTED;

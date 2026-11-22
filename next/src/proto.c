@@ -9,6 +9,7 @@
 /* rx_frame lives at RX_FRAME in the work page (slot 3), tx_frame at TX_FRAME in bank 5. */
 
 static uint16_t tx_wire_len;
+static uint32_t t_sof, t_rx, t_txend;   /* prof timestamps; 0 = not set */
 
 /* Waits for a frame. RX_NONE: nothing arrived; RX_BAD: corrupt or truncated frame. */
 uint8_t proto_poll(void)
@@ -30,6 +31,8 @@ uint8_t proto_poll(void)
         if (c == SOF)
             break;
     }
+    t_sof = t_txend ? prof_add(&prof.gap, t_txend) : now_ticks();
+    t_txend = 0;
 
     uart_gap = 25;    /* 0.5 s between bytes inside a frame */
     if (uart_read(rx_frame, 4) != 4)
@@ -45,7 +48,19 @@ uint8_t proto_poll(void)
         return RX_BAD;
 
     stats.bytes_in += 7 + len;
+    t_rx = prof_add(&prof.rx, t_sof);
+    ++prof.requests;
     return RX_OK;
+}
+
+/* Sends tx_frame; work = request complete -> reply starts, tx = UART write time. */
+static void send_timed(void)
+{
+    uint32_t t0 = t_rx ? prof_add(&prof.work, t_rx) : now_ticks();
+    t_rx = 0;
+    uart_write(tx_frame, tx_wire_len);
+    stats.bytes_out += tx_wire_len;
+    t_txend = prof_add(&prof.tx, t0);
 }
 
 void proto_send(uint8_t type, uint8_t seq, uint16_t len)
@@ -59,14 +74,12 @@ void proto_send(uint8_t type, uint8_t seq, uint16_t len)
     crc = crc16(0xFFFF, &tx_frame[1], 4 + len);
     *(uint16_t *)&tx_frame[5 + len] = crc;
     tx_wire_len = 7 + len;
-    uart_write(tx_frame, tx_wire_len);
-    stats.bytes_out += tx_wire_len;
+    send_timed();
 }
 
 void proto_resend(void)
 {
-    uart_write(tx_frame, tx_wire_len);
-    stats.bytes_out += tx_wire_len;
+    send_timed();
     ++stats.retries;
 }
 

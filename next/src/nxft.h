@@ -18,7 +18,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.5"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.6"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -46,6 +46,7 @@
 #define MT_ECHO      0x11
 #define MT_STATUS    0x12
 #define MT_BYE       0x13
+#define MT_STATS     0x14
 #define MT_PC_DRIVES 0x40
 #define MT_PC_LIST   0x41
 #define MT_JOB       0x42
@@ -158,6 +159,23 @@ struct stats {
     uint16_t mmu_fixes;
 };
 extern struct stats stats;
+
+/* ---- prof.c: request timing in raster-line ticks (STATS request) ---- */
+struct prof {
+    uint32_t requests;          /* frames received whole */
+    uint32_t rx;                /* SOF seen -> frame complete */
+    uint32_t gap;               /* reply sent -> next SOF (PC, Wi-Fi, ESP and our own loop) */
+    uint32_t work;              /* frame complete -> reply starts (dispatch, incl. sd) */
+    uint32_t sd;                /* esxDOS read/write calls for READ/WRITE */
+    uint32_t tx;                /* reply written to the UART */
+    uint32_t ui;                /* ui_poll/task_run while connected */
+};
+extern struct prof prof;
+extern uint16_t prof_lpf;                     /* raster lines per frame (ticks per frame) */
+uint32_t now_ticks(void);
+uint32_t prof_add(uint32_t *acc, uint32_t since);   /* *acc += now - since; returns now */
+void prof_init(void);                         /* interrupts on; ~3 frames */
+void prof_reset(void);
 
 /* ---- kbd.c ---- */
 #define K_LEFT   0x80

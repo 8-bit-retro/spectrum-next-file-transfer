@@ -174,6 +174,16 @@ public class MessageTests
     }
 
     [Fact]
+    public void Stats_RoundTrip_AndTickConversion()
+    {
+        var stats = new NextStats(50, 312, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11);
+        Assert.Equal(stats, Messages.DecodeStats(Messages.EncodeStats(stats)));
+        Assert.Equal(1.0, stats.ToTime(15600).TotalSeconds, 6);
+        Assert.True(Messages.DecodeStatsRequest(Messages.EncodeStatsRequest(true)));
+        Assert.False(Messages.DecodeStatsRequest([]));
+    }
+
+    [Fact]
     public void TruncatedPayload_ThrowsBadFrame()
     {
         var ex = Assert.Throws<ProtocolException>(() => Messages.DecodeOpenReadResponse([1, 2]));

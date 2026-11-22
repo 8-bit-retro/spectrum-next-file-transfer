@@ -99,6 +99,12 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 | 0x11 | ECHO | data | same data |
 | 0x12 | STATUS | jobId u16, filesDone u16, filesTotal u16, bytesDone u32, bytesTotal u32, name str, [state u8] | — |
 | 0x13 | BYE | — | — (Next leaves transparent mode and closes) |
+| 0x14 | STATS | [flags u8: bit 0 = reset after reading] | ver u8 (1), fps u8, linesPerFrame u16, requests u32, rx u32, gap u32, work u32, sd u32, tx u32, ui u32, bytesIn u32, bytesOut u32, crcErrors u16, retries u16 |
+
+`STATS` (phase 6, diagnostic; older Next builds answer Unsupported): times are in raster-line ticks
+(`fps × linesPerFrame` per second, ~64 µs). `rx` = SOF → frame complete; `work` = frame complete → reply
+starts (includes `sd`, the esxDOS read/write calls of READ/WRITE); `tx` = reply written to the UART;
+`gap` = reply written → next SOF (PC, Wi-Fi, ESP and the Next's own loop); `ui` = Next UI work while connected.
 
 `entry` = attr u8, size u32, fdate u16, ftime u16, name str.
 Drive `flags`: 0x01 read-only, 0x02 removable, 0x04 RAM drive.

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using NextTransfer.Protocol;
 
@@ -32,13 +33,14 @@ public sealed class NextLink : IAsyncDisposable
 {
     private readonly Stream _stream;
     private readonly FrameDecoder _decoder = new();
-    private readonly Channel<Frame> _frames = Channel.CreateUnbounded<Frame>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<(Frame Frame, long At)> _frames = Channel.CreateUnbounded<(Frame, long)>(new UnboundedChannelOptions { SingleReader = true });
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Task _readLoop;
     private byte _seq;
     private long _lastActivityTicks = Environment.TickCount64;
     private int _faulted;
+    private long _firstReadAt;   // Stopwatch ticks of the first read after the last send; 0 = none yet
 
     public NextLink(Stream stream)
     {
@@ -53,6 +55,7 @@ public sealed class NextLink : IAsyncDisposable
     public int MaxAttempts { get; init; } = 8;
     public TimeSpan BaseTimeout { get; init; } = TimeSpan.FromMilliseconds(750);
     public LinkStatistics Statistics { get; } = new();
+    public LinkProfile Profile { get; } = new();
     public bool IsFaulted => Volatile.Read(ref _faulted) != 0;
     public TimeSpan IdleTime => TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _lastActivityTicks));
     public long CrcErrors => _decoder.CrcErrors;
@@ -128,6 +131,7 @@ public sealed class NextLink : IAsyncDisposable
         {
             if (attempt > 1)
                 Statistics.Retry();
+            var sentAt = Stopwatch.GetTimestamp();
             await SendAsync(wire, ct);
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
@@ -136,7 +140,7 @@ public sealed class NextLink : IAsyncDisposable
             {
                 while (true)
                 {
-                    var frame = await _frames.Reader.ReadAsync(wait.Token);
+                    var (frame, at) = await _frames.Reader.ReadAsync(wait.Token);
                     if (frame.Type == MessageType.Nak)
                     {
                         Statistics.Nak();
@@ -150,7 +154,11 @@ public sealed class NextLink : IAsyncDisposable
                         throw new ProtocolException(error.Code, error.Message);
                     }
                     if (frame.Type == expected || (type == MessageType.Ping && frame.Type.IsUpcall()))
+                    {
+                        Profile.Record(type, attempt, wire.Length, frame.Payload.Length + ProtocolConstants.HeaderSize + ProtocolConstants.TrailerSize,
+                            sentAt, Interlocked.Read(ref _firstReadAt), at);
                         return frame;
+                    }
                 }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_shutdown.IsCancellationRequested)
@@ -169,6 +177,7 @@ public sealed class NextLink : IAsyncDisposable
     {
         try
         {
+            Interlocked.Exchange(ref _firstReadAt, 0);
             await _stream.WriteAsync(wire, ct);
             await _stream.FlushAsync(ct);
             Statistics.Sent(wire.Length);
@@ -201,13 +210,15 @@ public sealed class NextLink : IAsyncDisposable
                 var read = await _stream.ReadAsync(buffer, _shutdown.Token);
                 if (read == 0)
                     break;
+                var at = Stopwatch.GetTimestamp();
+                Interlocked.CompareExchange(ref _firstReadAt, at, 0);
                 Statistics.Received(read);
                 var crcErrorsBefore = _decoder.CrcErrors;
                 foreach (var frame in _decoder.Push(buffer.AsSpan(0, read)))
-                    _frames.Writer.TryWrite(frame);
+                    _frames.Writer.TryWrite((frame, at));
                 // A corrupted reply will never be answered: treat it as a NAK so the request is retried at once.
                 if (_decoder.CrcErrors != crcErrorsBefore)
-                    _frames.Writer.TryWrite(new Frame(MessageType.Nak, 0, ReadOnlyMemory<byte>.Empty));
+                    _frames.Writer.TryWrite((new Frame(MessageType.Nak, 0, ReadOnlyMemory<byte>.Empty), at));
             }
         }
         catch (OperationCanceledException) { }

@@ -118,12 +118,16 @@ static uint8_t serve_step(void)
 static void run(void)
 {
     uint16_t shown = FRAMES;
+    uint32_t t0;
     uint8_t ip[4];
 
     state = S_ESP;
     for (;;) {
+        t0 = now_ticks();
         if (ui_poll())
             break;
+        if (state == S_SERVE)
+            prof_add(&prof.ui, t0);
 
         if (ui_want_ip(ip)) {
             if (state == S_SERVE)
@@ -191,7 +195,10 @@ static void run(void)
         if (state != S_SERVE)
             task_run(FPS / 10);
         if ((uint16_t)(FRAMES - shown) >= FPS / 4) {
+            t0 = now_ticks();
             ui_stats();
+            if (state == S_SERVE)
+                prof_add(&prof.ui, t0);
             shown = FRAMES;
         }
     }
@@ -239,6 +246,7 @@ int main(void)
         return 1;
     }
     t_init();
+    prof_init();
     if (crc16(0xFFFF, "123456789", 9) != 0x29B1) {
         fatal(" CRC-16 self-test failed");
     } else {

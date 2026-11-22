@@ -403,6 +403,26 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task Profile_RecordsRequests_AndStatsAnswer()
+    {
+        await using var rig = await Rig.StartAsync();
+        rig.Connection.Link.Profile.Reset();
+        await File.WriteAllBytesAsync(rig.PcPath("p.bin"), Rig.RandomBytes(10_000, 5));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("p.bin")], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, job.State);
+
+        var rows = rig.Connection.Link.Profile.Snapshot();
+        var write = Assert.Single(rows, r => r.Type == MessageType.Write);
+        Assert.Equal(5, write.Count);   // 10 000 B in 2048-byte chunks
+        Assert.True(write.RoundTrip >= write.FirstByte);
+
+        var stats = await rig.Connection.GetStatsAsync(reset: true);
+        Assert.NotNull(stats);
+        var lines = PerfReport.Format("t", job.BytesDone, TimeSpan.FromSeconds(1), 115200, 2048, rows, stats);
+        Assert.Contains(lines, l => l.Contains("Write", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Discovery_RepliesWithTcpPort()
     {
         await using var server = new NextServer(0, 0);

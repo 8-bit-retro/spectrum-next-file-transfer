@@ -1,5 +1,6 @@
 using System.IO;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Threading;
@@ -14,6 +15,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
 {
     private const int MaxLogLines = 500;
     private NextServer? _server;
+    private long _jobStartedAt;
 
     public LocalFileSystem Local { get; } = new();
     public TransferEngine Engine { get; } = new();
@@ -28,8 +30,13 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
 
     public int TcpPort => _server?.TcpPort ?? settings.TcpPort;
 
+    /// <summary>Phase 6 timing report, one block per job involving the Next.</summary>
+    public static string PerfLogPath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NXFT", "perf.log");
+
     public void Start()
     {
+        Engine.JobStarting = OnJobStartingAsync;
+        Engine.JobEnded = OnJobEndedAsync;
         var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize };
         server.Connected += OnConnected;
         server.Disconnected += OnDisconnected;
@@ -82,6 +89,35 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
             Connection = c;
             ListenerStatus = $"Connected to {c.RemoteEndPoint.Address}";
         });
+    }
+
+    private static bool InvolvesNext(TransferJob job) => job.Source.Side == Side.Next || job.Destination.Side == Side.Next;
+
+    private async Task OnJobStartingAsync(TransferJob job)
+    {
+        _jobStartedAt = Stopwatch.GetTimestamp();
+        if (_server?.Current is not { } c || !InvolvesNext(job))
+            return;
+        c.Link.Profile.Reset();
+        await c.GetStatsAsync(reset: true);
+    }
+
+    private async Task OnJobEndedAsync(TransferJob job)
+    {
+        if (_server?.Current is not { } c || !InvolvesNext(job) || c.Link.IsFaulted)
+            return;
+        var elapsed = Stopwatch.GetElapsedTime(_jobStartedAt);
+        var rows = c.Link.Profile.Snapshot();
+        var stats = await c.GetStatsAsync(reset: false);
+        var lines = PerfReport.Format($"job {job.Id} {job.Title} [{job.State}]", job.BytesDone, elapsed, c.Link.Baud, c.Link.ChunkSize, rows, stats);
+        foreach (var line in lines)
+            AppendLog(line);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PerfLogPath)!);
+            await File.AppendAllLinesAsync(PerfLogPath, [$"{DateTime.Now:yyyy-MM-dd HH:mm:ss}", .. lines, ""]);
+        }
+        catch (IOException) { }
     }
 
     /// <summary>PC_DELETE from the Next: to the Recycle Bin, like a delete in the app itself.</summary>
