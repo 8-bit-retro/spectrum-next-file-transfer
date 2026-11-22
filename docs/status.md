@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-21 (phase 3). Branch: `feature/phase1-protocol`. Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-22 (phase 4). Branch: `feature/phase4-next-comms` (`main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -9,8 +9,8 @@ Last updated: 2026-11-21 (phase 3). Branch: `feature/phase1-protocol`. Remote: h
 | 1 | Scaffold, protocol spec, Protocol lib, unit tests | **Done** |
 | 2 | Core (link, server, file systems, transfer engine), Simulator, integration tests | **Done** — 49/49 tests pass |
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
-| 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | Not started — **next** |
-| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | Not started |
+| 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
+| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | Not started — **next** |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
@@ -76,18 +76,68 @@ Deferred / deviations from the plan: Esc does not quit (it cancels path editing;
 the Next is permanent (a `C:/TRASH` scheme would need protocol work); no hover highlight on the drop-target row; dragging out to Explorer is
 phase 7.
 
-## Phase 4 notes (Next side)
+## Phase 4 — Next comms (`next/`, done 2026-11-22)
 
-- Install z88dk (Windows build) and an emulator (CSpect or MAME; check which emulates the ESP).
-- Verify against current core docs before writing `uart.asm`: UART ports 0x133B (TX/status) and 0x143B
-  (RX/prescaler), prescaler high bits on newer cores, video-timing-dependent clock (nextreg 0x11).
-- Check ESP firmware with `AT+GMR`: is UDP broadcast supported (else use the manual IP in `C:/SYS/NXFT.CFG`),
-  and is `AT+UART_CUR` supported (else stay at 115200)?
-- Reference for comparison only, no code copying: ZX-Next-Unite / NextSync5 (MIT) — PC server, Next client,
-  ~23–30 KB/s at raised baud.
+`NXFT.NEX` 0.4: an RPC executor with a ULA status screen (full UI is phase 5). Build: `next/build.ps1`
+(z88dk build v26997, 2026-11-11, in `C:\z88dk`; `zcc +zxn -subtype=nex -clib=sdcc_iy -startup=31`, BSS initialisation forced with
+`-pragma-define:CRT_INITIALIZE_BSS=1`; fails on any warning). Output `next/build/NXFT.nex` (~33 KB, ignored by git).
+
+| File | Content |
+|---|---|
+| `uart.asm` | ESP UART select, prescaler (bits 13:0 via 0x143B, 16:14 via 0x153B), put/get, block read with inter-byte gap timeout |
+| `crc.asm` | table-driven CRC-16/CCITT-FALSE (256-aligned table); CRC-32 is a nibble table in `rpc.c` |
+| `esp.c` | AT layer: probe, `+++` escape, hard reset (nextreg 0x02 bit 7), `ATE0`/`AT+GMR`/`AT+CIFSR`, UDP discovery, TCP + `CIPMODE=1` transparent link |
+| `proto.c` | frame RX/TX, NAK on CRC failure |
+| `rpc.c` | all §3 requests, 4 handles, seq-reply cache; `SET_BAUD` → Unsupported (phase 6); aborted writes are unlinked |
+| `fs.c` | DRIVES / LIST (LFN, paged) / STAT encoders over z88dk `esxdos.h`; errno → §6 codes |
+| `cfg.c` | `/SYS/NXFT.CFG` on the current drive, fallback `C:/SYS/NXFT.CFG` |
+| `screen.c` | ROM-font text screen, own keyboard matrix scan |
+| `main.c` | 28 MHz (nextreg 0x07 restored on exit), `ei` (FRAMES timing; IY reserved so IM1 is safe), connect/serve loop |
+
+Deploy: the first copy went on the removable SD card (the Next's **D:**; the system card is C:). Since then
+the app updates itself: copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX` from the PC app, quit NXFT
+(CAPS SHIFT + SPACE), run it again. NextSync was not used (dot commands not installed); `tools/sync.ps1`
+remains for when it is.
+
+**Verified on a real Next** (KS, core 3.03.03, video timing 0, ESP AT 1.2.0.0, 115200 baud):
+UDP discovery; TCP transparent link; reconnect after the PC app restarts; drive list; LFN listing; PC→Next
+and Next→PC tree copy (0 B, 12 B, 2048 B, 4097 B, 100 KB random, LFN with spaces, nested) — SHA-256 identical;
+F7 / F2 / Del (file, empty folder, folder with contents); drag and drop; PC app killed mid-write → "Link lost"
+after 10 s, partial file removed; BREAK exits. 0 CRC errors, 0 retries throughout. `dotnet test` 49/49.
+
+**Hardware findings:**
+- Probing `A:`/`B:` (+3DOS floppy letters) or an unmapped letter (e.g. `E:`) with F_OPENDIR never returns,
+  even with ALERT prompts disabled (DOS_SET_MESSAGE via M_P3DOS). Workaround: `drives=CD` in `NXFT.CFG`
+  limits the start-up scan. A proper fix needs a mapping query (IDE_DOS_MAPPING $00F7?), unverified.
+- F_STAT fails on directories under NextZXOS: STAT falls back to finding the leaf in its parent's listing.
+- F_GETFREE with a drive letter in A returns 0, so free space shows 0.
+- F_GETFREE / probing can be slow, so drives are scanned once at start-up and cached.
+- CSpect 4.5.1.0 (the public build) only has the old ESP emulation; its host-folder SD did not find the cfg
+  file, and SendKeys cannot reach it. Useful only for start-up/screen checks. The AT 1.7 emulator is ≥ 4.5.5.
+- Smart App Control blocked the z88dk binaries; it was turned off on this machine.
+
+`NXFT.CFG` (text, all lines optional, rewritten after each successful discovery/entry):
+```
+ip=192.168.1.193
+port=2350
+drives=CD
+```
+
+**Open items (carry forward):**
+- **Throughput ~4.5–5 KB/s** at 115200 (1.1 MB: PC→Next 220 s, Next→PC 248 s), target 9–10 KB/s. 4096-byte
+  chunks gave 217 s vs 220 s at 2048, so the cost is per byte, not per request. Next step: time the phases of a
+  request on the Next (UART RX, SD I/O, TX) before changing anything.
+- After 3 failed TCP connects the Next asks for the IP; it should first rerun discovery (the PC app may just
+  have been restarted).
+- Free space 0 (above); received files are not given their source timestamp (no esxDOS call used yet).
+- Recursive delete on the Next shows no progress in the PC app until the folder is gone.
+- Proper drive enumeration (above).
 
 ## Environment notes
 
 - .NET SDK 11.0.100 was installed via winget on this machine; the 10.x SDKs remain.
 - `pc/Directory.Build.props` enables `TreatWarningsAsErrors`.
 - Write build and test logs to the scratchpad, not the repo: `dotnet test > <file> 2>&1`, then grep it.
+- PowerShell scripts are blocked by the execution policy when run as `powershell -File`; run them in-session
+  (`& .
+extuild.ps1`).
