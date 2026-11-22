@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-22 (phase 5 done). Branch: `feature/phase5-next-ui` (from `feature/phase4-next-comms`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-22 (phase 6 started). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-22 (phase 5 done). Branch: `feature/phase5-next-ui` (from 
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) — **next** |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a (timing instrumentation) coded; hardware checkpoint 1 pending |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -190,6 +190,31 @@ esxDOS returns empty listings and its mkdir silently does nothing.
 **Deferred:** mouse (moved to phase 7), Shift-range selection, Next→Next / PC→PC copies from the Next
 UI. Rendering is not yet budgeted per frame: fine at 115200, to revisit for phase 6's higher rates
 (512-byte UART FIFO).
+
+## Phase 6 — Speed (in progress, `feature/phase6-speed`)
+
+Plan (approved 2026-11-22): **6a** instrument → hardware checkpoint 1 → fix the dominant cost; **6b** Next
+`SET_BAUD` per protocol §5 (+ `baud=` in NXFT.CFG, optional HELLO trailer u32, faster `uart_read` fast
+path, full render only in the request window); **6c** PC ladder (stored rate first, then 230400 upward,
+cap setting, re-probe), step-down at > 5 % retries per 64 frames, simulator `--max-baud`; **6d** chunk /
+pacing tuning at each stable rate (checkpoint 2).
+
+**6a done in code, not yet run on hardware:**
+- Next `NXFT.NEX 0.6`: `prof.c`. Ticks are raster lines (nextreg 0x1E/0x1F, ~64 µs), calibrated against
+  the frame interrupt at start-up (`prof_init`), using the 24-bit FRAMES. `rx`, `work` (incl. `sd`), `tx`,
+  `gap`, `ui` are accumulated in `proto.c` / `rpc.c` / `main.c`. Code end 0xEA3B, BSS end 0xF433 (~2.8 KB stack).
+- New request `STATS` 0x14 (protocol.md §3); older builds answer Unsupported, so the PC treats it as optional.
+- PC: `Core/LinkProfile.cs` (per-type RTT / first byte / reply time, recorded in `NextLink.ExchangeAsync`)
+  and `PerfReport.Format`; `TransferEngine.JobStarting` / `JobEnded` hooks; `ConnectionService` resets STATS
+  at job start and logs a `PERF` block at job end to the log pane and `%APPDATA%\NXFT\perf.log`.
+- Tests 54/54 (+2: STATS codec, profile against the simulator).
+
+**Next session — start here:**
+1. The App binaries were not rebuilt (the running NextTransfer.exe locked its DLLs): close the app, then
+   `dotnet build pc/NextTransfer.slnx`.
+2. `next/build.ps1` output is current; the user deploys 0.6 over `D:/NXFT/NXFT.NEX`.
+3. Checkpoint 1: copy a 1 MiB random file PC→Next and back (regenerate it in the scratchpad:
+   `head -c 1048576 /dev/urandom > perf1mb.bin`), read `%APPDATA%\NXFT\perf.log`, fix the dominant cost.
 
 ## Environment notes
 
