@@ -91,11 +91,16 @@ public sealed class TransferEngine : IAsyncDisposable
         get { lock (_jobs) return [.. _jobs]; }
     }
 
-    public TransferJob Enqueue(JobOperation operation, IFileSystem source, IReadOnlyList<string> sourcePaths, IFileSystem destination, string destinationDir)
+    /// <param name="conflictDefault">Pre-set answer for every name collision (jobs from the Next); null = ask.</param>
+    public TransferJob Enqueue(JobOperation operation, IFileSystem source, IReadOnlyList<string> sourcePaths, IFileSystem destination, string destinationDir,
+        ConflictResolution? conflictDefault = null)
     {
         if (sourcePaths.Count == 0)
             throw new ArgumentException("Nothing to transfer.", nameof(sourcePaths));
-        var job = new TransferJob(Interlocked.Increment(ref _nextId), operation, source, [.. sourcePaths], destination, destinationDir);
+        var job = new TransferJob(Interlocked.Increment(ref _nextId), operation, source, [.. sourcePaths], destination, destinationDir)
+        {
+            ConflictDefault = conflictDefault,
+        };
         lock (_jobs) _jobs.Add(job);
         JobAdded?.Invoke(this, job);
         _queue.Writer.TryWrite(job);
@@ -116,6 +121,7 @@ public sealed class TransferEngine : IAsyncDisposable
             {
                 job.State = TransferState.Cancelled;
                 JobChanged?.Invoke(this, job);
+                await SendFinalStatusAsync(job);
                 continue;
             }
             try
@@ -134,7 +140,29 @@ public sealed class TransferEngine : IAsyncDisposable
             }
             job.CurrentItem = string.Empty;
             JobChanged?.Invoke(this, job);
+            await SendFinalStatusAsync(job);
         }
+    }
+
+    private static bool InvolvesNext(TransferJob job) => job.Source.Side == Side.Next || job.Destination.Side == Side.Next;
+
+    private static StatusNotice MakeNotice(TransferJob job, JobStatusState state) =>
+        new((ushort)job.Id, (ushort)Math.Min(job.FilesDone, ushort.MaxValue), (ushort)Math.Min(job.FilesTotal, ushort.MaxValue),
+            (uint)Math.Min(job.BytesDone, uint.MaxValue), (uint)Math.Min(job.BytesTotal, uint.MaxValue), job.Error ?? job.CurrentItem, state);
+
+    /// <summary>Tells the Next a job has ended, so its UI can clear the progress line and refresh its panes.</summary>
+    private async Task SendFinalStatusAsync(TransferJob job)
+    {
+        if (StatusSink is not { } sink || !InvolvesNext(job))
+            return;
+        var state = job.State switch
+        {
+            TransferState.Completed => JobStatusState.Done,
+            TransferState.Cancelled => JobStatusState.Cancelled,
+            _ => JobStatusState.Failed,
+        };
+        try { await sink(job, MakeNotice(job, state)); }
+        catch (Exception ex) when (ex is LinkException or ProtocolException or IOException or ObjectDisposedException) { }
     }
 
     private sealed record PlanItem(string SourcePath, string RelativePath, DirEntry Entry);
@@ -432,11 +460,9 @@ public sealed class TransferEngine : IAsyncDisposable
         private async Task SendStatusAsync(CancellationToken ct)
         {
             _lastStatusTicks = _clock.ElapsedMilliseconds;
-            if (engine.StatusSink is null || (job.Source.Side != Side.Next && job.Destination.Side != Side.Next))
+            if (engine.StatusSink is null || !InvolvesNext(job))
                 return;
-            var notice = new StatusNotice((ushort)job.Id, (ushort)Math.Min(job.FilesDone, ushort.MaxValue), (ushort)Math.Min(job.FilesTotal, ushort.MaxValue),
-                (uint)Math.Min(job.BytesDone, uint.MaxValue), (uint)Math.Min(job.BytesTotal, uint.MaxValue), job.CurrentItem);
-            await engine.StatusSink(job, notice);
+            await engine.StatusSink(job, MakeNotice(job, JobStatusState.Running));
         }
     }
 

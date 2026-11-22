@@ -97,7 +97,7 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 | 0x0F | CRC32 | path str | crc u32 (CRC-32/ISO-HDLC) |
 | 0x10 | SET_BAUD | baud u32 | — (sent at old rate, then §5) |
 | 0x11 | ECHO | data | same data |
-| 0x12 | STATUS | jobId u16, filesDone u16, filesTotal u16, bytesDone u32, bytesTotal u32, name str | — |
+| 0x12 | STATUS | jobId u16, filesDone u16, filesTotal u16, bytesDone u32, bytesTotal u32, name str, [state u8] | — |
 | 0x13 | BYE | — | — (Next leaves transparent mode and closes) |
 
 `entry` = attr u8, size u32, fdate u16, ftime u16, name str.
@@ -111,11 +111,24 @@ Drive `flags`: 0x01 read-only, 0x02 removable, 0x04 RAM drive.
 |---|---|---|---|
 | 0x40 | PC_DRIVES | — | as `DRIVES` response |
 | 0x41 | PC_LIST | offset u16, path str | as `LIST` response |
-| 0x42 | JOB | op u8 (0 copy, 1 move), srcSide u8, dstSide u8, dstDir str, n u8, n × path str | jobId u16 |
+| 0x42 | JOB | op u8 (0 copy, 1 move), srcSide u8, dstSide u8, dstDir str, n u8, n × path str, [conflict u8] | jobId u16 |
 | 0x43 | CANCEL | jobId u16 | — |
+| 0x44 | PC_MKDIR | path str | — |
+| 0x45 | PC_DELETE | path str | — (file or folder, recursive; the app sends it to the Recycle Bin) |
+| 0x46 | PC_RENAME | from str, to str | — |
 
 Side: 0 = Next, 1 = PC. The PC executes every job with its own transfer engine, sending `STATUS` to the
 Next once per file and at most twice per second, so the Next UI can show progress.
+
+Optional trailing bytes (added in phase 5; a receiver that does not find them uses the default):
+* JOB `conflict`: 0 ask on the PC (default), 1 overwrite, 2 skip, 3 keep both (`name (2).ext`).
+* STATUS `state`: 0 running (default), 1 done, 2 failed, 3 cancelled. The PC sends one final STATUS with
+  state ≠ 0 when a job involving the Next ends (name = error message on failure).
+
+Upcall reply handling on the Next: it waits for the PC's response with the PING's `seq`. A repeated
+PING with the same `seq` means the upcall was lost and gets the cached upcall resent. A request with a
+new `seq` means the PC's response was lost: the Next handles that request normally and sends the
+upcall again at the next PING, except `JOB`, which is never re-sent (the PC may already have queued it).
 
 ## 5. Baud change
 

@@ -6,8 +6,7 @@
  */
 #include "nxft.h"
 
-uint8_t rx_frame[4 + MAX_PAYLOAD + 2];
-uint8_t tx_frame[5 + MAX_PAYLOAD + 2];
+/* rx_frame lives at RX_FRAME in the work page (slot 3), tx_frame at TX_FRAME in bank 5. */
 
 static uint16_t tx_wire_len;
 
@@ -16,6 +15,12 @@ uint8_t proto_poll(void)
 {
     int16_t c;
     uint16_t len, crc;
+
+    /* A DOS call or the pane store must never leave another page in slot 3; repair and count it. */
+    if (reg_read(0x53) != work_page) {
+        MAP_WORK();
+        ++stats.mmu_fixes;
+    }
 
     /* Hunt for SOF; stray bytes are dropped silently. */
     for (;;) {

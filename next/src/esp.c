@@ -13,8 +13,8 @@
 char esp_version[33];
 uint8_t esp_ip[4];
 
-static char line[96];
-static uint8_t ipd_buf[300];
+static char __at(W_LINE) line[96];
+static uint8_t __at(W_IPD) ipd_buf[300];
 static uint16_t ipd_len;
 
 static const char *cap_prefix;   /* capture the first line starting with this ("" = any non-echo line) */
@@ -25,16 +25,18 @@ static const char *cap_skip;     /* the command echo, never captured */
 static void wait_frames(uint16_t n)
 {
     uint16_t start = FRAMES;
-    while ((uint16_t)(FRAMES - start) < n) {
-    }
+    while ((uint16_t)(FRAMES - start) < n)
+        kbd_buffer();
 }
 
 static int16_t getc_timeout(uint16_t start, uint16_t timeout)
 {
     int16_t c;
-    while ((c = uart_getc()) < 0)
+    while ((c = uart_getc()) < 0) {
         if ((uint16_t)(FRAMES - start) > timeout)
             return -1;
+        kbd_buffer();
+    }
     return c;
 }
 
@@ -78,7 +80,6 @@ static uint8_t read_line(uint16_t timeout)
             if (n == 0)
                 continue;
             line[n] = 0;
-            scr_line(20, line);   /* ESP trace */
             return 1;
         }
         if (n == 0 && c == '>') {

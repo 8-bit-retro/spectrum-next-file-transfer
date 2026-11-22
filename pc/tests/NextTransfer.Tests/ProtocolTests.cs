@@ -179,4 +179,20 @@ public class MessageTests
         var ex = Assert.Throws<ProtocolException>(() => Messages.DecodeOpenReadResponse([1, 2]));
         Assert.Equal(ErrorCode.BadFrame, ex.Code);
     }
+
+    [Fact]
+    public void OptionalTrailingBytes_DefaultWhenAbsent()
+    {
+        // Phase 4 Nexts send JOB without the conflict byte; phase 4 PCs send STATUS without the state byte.
+        var job = new JobRequest(JobOperation.Move, Side.Next, Side.Pc, @"C:\x", ["C:/a", "C:/b"], JobConflictPolicy.KeepBoth);
+        var wire = Messages.EncodeJob(job);
+        Assert.Equal(job.Conflict, Messages.DecodeJob(wire).Conflict);
+        Assert.Equal(job.Paths, Messages.DecodeJob(wire).Paths);
+        Assert.Equal(JobConflictPolicy.Ask, Messages.DecodeJob(wire.AsSpan(0, wire.Length - 1)).Conflict);
+
+        var status = new StatusNotice(3, 1, 2, 10, 20, "f", JobStatusState.Failed);
+        var sw = Messages.EncodeStatus(status);
+        Assert.Equal(status, Messages.DecodeStatus(sw));
+        Assert.Equal(JobStatusState.Running, Messages.DecodeStatus(sw.AsSpan(0, sw.Length - 1)).State);
+    }
 }

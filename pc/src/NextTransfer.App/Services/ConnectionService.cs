@@ -1,9 +1,11 @@
 using System.IO;
 using System.Collections.ObjectModel;
 using System.Net.Sockets;
+using System.Windows;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using NextTransfer.Core;
+using NextTransfer.Protocol;
 
 namespace NextTransfer.App.Services;
 
@@ -69,7 +71,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     private void OnConnected(object? sender, NextConnection c)
     {
         // Raised before polling starts, so the upcall handler must be wired here, synchronously.
-        new UpcallDispatcher(Local, Engine, c).Attach();
+        new UpcallDispatcher(Local, Engine, c, RecycleAsync).Attach();
         Engine.StatusSink = async (_, s) =>
         {
             try { await c.SendStatusAsync(s); }
@@ -80,6 +82,15 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
             Connection = c;
             ListenerStatus = $"Connected to {c.RemoteEndPoint.Address}";
         });
+    }
+
+    /// <summary>PC_DELETE from the Next: to the Recycle Bin, like a delete in the app itself.</summary>
+    private async Task RecycleAsync(string path)
+    {
+        var done = await dispatcher.InvokeAsync(() => RecycleBin.Send([path], Application.Current.MainWindow));
+        if (!done)
+            throw new ProtocolException(ErrorCode.Cancelled, "Delete cancelled on the PC.");
+        AppendLog($"Next deleted {path} (Recycle Bin)");
     }
 
     private void OnDisconnected(object? sender, NextConnection c) => dispatcher.BeginInvoke(() =>

@@ -1,13 +1,24 @@
 /*
  * NXFT - Spectrum Next side. Shared declarations.
  * Protocol: docs/protocol.md (source of truth). All multi-byte integers little-endian.
+ *
+ * Memory map (phase 5), CPU view:
+ *   0x4000-0x5106  tx_frame (ULA screen memory; the ULA display is off)
+ *   0x5800-0x5AFF  temporary stack for M_P3DOS calls (TEMP_SP)
+ *   0x5C00-        system variables (ROM IM1 handler: FRAMES)
+ *   0x6000-0x7FFF  MMU slot 3: our "work page" (layout below). The pane store pages and page 11
+ *                  (for drawing) swap in here and the work page is always mapped back.
+ *   0x8000-        code, data, BSS, stack (0xFF58 down)
+ * Page 11 (bank 5 upper half, normally BASIC's) holds the 80x32 tilemap at +0x0000 and the
+ * 1-bit font at +0x1400; the tilemap hardware reads bank 5 directly. Its BASIC contents are saved
+ * to an allocated page at start-up and restored on exit.
  */
 #ifndef NXFT_H
 #define NXFT_H
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.4"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.5"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -15,7 +26,7 @@
 #define MAX_CHUNK          4096
 #define SOF                0xA5
 
-/* Message types (protocol section 3/4) */
+/* Message types (protocol sections 3/4) */
 #define MT_HELLO     0x01
 #define MT_PING      0x02
 #define MT_DRIVES    0x03
@@ -35,6 +46,13 @@
 #define MT_ECHO      0x11
 #define MT_STATUS    0x12
 #define MT_BYE       0x13
+#define MT_PC_DRIVES 0x40
+#define MT_PC_LIST   0x41
+#define MT_JOB       0x42
+#define MT_CANCEL    0x43
+#define MT_PC_MKDIR  0x44
+#define MT_PC_DELETE 0x45
+#define MT_PC_RENAME 0x46
 #define MT_RESPONSE  0x80
 #define MT_NAK       0xFE
 #define MT_ERROR     0xFF
@@ -51,6 +69,27 @@
 #define E_UNSUPPORTED  9
 #define E_BADFRAME     10
 #define E_BUSY         11
+
+#define SIDE_NEXT 0
+#define SIDE_PC   1
+
+/* ---- fixed addresses ---- */
+#define TEMP_SP     0x5B00
+#define WORK        0x6000
+#define TX_FRAME    0x4000               /* 5 + MAX_PAYLOAD + 2 = 4359 bytes */
+#define RX_FRAME    0x6000               /* 4 + MAX_PAYLOAD + 2 = 4358 bytes */
+#define W_HPATH     0x7110               /* 4 x 256: open handle paths */
+#define W_PATH_A    0x7510
+#define W_PATH_B    0x7610
+#define W_LISTPATH  0x7710
+#define W_PARENT    0x7810
+#define W_DIRENT    0x7910               /* fs.c LIST cache dirent (288) */
+#define W_UDIRENT   0x7A30               /* ui.c local listing dirent (288) */
+#define W_IPD       0x7B50               /* esp.c +IPD buffer (300) */
+#define W_LINE      0x7C80               /* esp.c AT response line (96) */
+#define W_DPATH     0x7D00               /* local task path (256) */
+#define W_EDIT      0x7E00               /* prompt line editor (256) */
+#define W_FOCUS     0x7F00               /* name to put the cursor on after a reload (256) */
 
 /* ---- timing: FRAMES system variable, incremented by the ROM IM1 handler (50/60 Hz) ---- */
 #define FRAMES (*(volatile uint16_t *)23672)
@@ -74,16 +113,41 @@ void uart_set_baud(uint32_t baud);           /* main.c: prescaler from the video
 uint16_t crc16(uint16_t crc, const void *p, uint16_t n);
 uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n);
 
-/* ---- screen.c ---- */
-void scr_init(void);
-void scr_line(uint8_t row, const char *s);    /* print, clear rest of row */
-void scr_status(const char *s);               /* state line */
-void scr_event(const char *s);                /* last event line */
-void scr_error(const char *s);                /* last error line */
-void scr_stats(void);                         /* counters, throttled by caller */
+/* ---- tile.c: 80x32 tilemap text screen ---- */
+#define COLS 80
+#define ROWS 32
+/* colour pairs (paper/ink), see tile.c */
+#define C_NORMAL   0
+#define C_DIR      1
+#define C_CURSOR   2
+#define C_SEL      3
+#define C_CURSEL   4
+#define C_TITLE    5
+#define C_KEYS     6
+#define C_KEYHI    7
+#define C_ERROR    8
+#define C_CURIDLE  9
+#define C_BAR      10
+#define C_DIM      11
+#define C_PROMPT   12
+#define C_HEAD     13
+#define G_VLINE    1                          /* custom glyphs */
+#define G_BLOCK    2
+#define G_SHADE    3
+void t_init(void);
+void t_exit(void);
+void t_put(uint8_t row, uint8_t col, uint8_t colour, const char *s, uint8_t width);   /* pads with spaces */
+void t_tail(uint8_t row, uint8_t col, uint8_t colour, const char *s, uint8_t width);  /* keeps the tail of long text */
+void t_glyph(uint8_t row, uint8_t col, uint8_t colour, uint8_t tile);
 char *fmt_u32(char *dst, uint32_t v);         /* returns end (NUL) */
 char *fmt_ip(char *dst, const uint8_t *ip);
+char *fmt_size(char *dst, uint32_t v);        /* "1234", "123K", "12M" */
 char *str_cpy(char *dst, const char *src);    /* returns end (NUL) */
+
+/* ---- messages (ui.c) ---- */
+void scr_status(const char *s);               /* link state, title row */
+void scr_event(const char *s);                /* last event, message row */
+void scr_error(const char *s);                /* error, message row in red */
 
 struct stats {
     uint32_t bytes_in;
@@ -91,12 +155,49 @@ struct stats {
     uint16_t requests;
     uint16_t crc_errors;
     uint16_t retries;
+    uint16_t mmu_fixes;
 };
 extern struct stats stats;
 
-/* ---- input ---- */
+/* ---- kbd.c ---- */
+#define K_LEFT   0x80
+#define K_DOWN   0x81
+#define K_UP     0x82
+#define K_RIGHT  0x83
+#define K_HOME   0x84                         /* SS + left */
+#define K_PGDN   0x85                         /* SS + down */
+#define K_PGUP   0x86                         /* SS + up */
+#define K_END    0x87                         /* SS + right */
+#define K_EDIT   0x88
+#define K_BREAK  0x89
+#define K_DELETE 0x8A
+#define K_ENTER  13
 uint8_t key_break(void);                      /* CAPS SHIFT + SPACE held */
-uint8_t key_get(void);                        /* ROM LAST_K, 0 if no new key */
+uint8_t kbd_get(void);                        /* key code with auto-repeat, 0 if none */
+void kbd_buffer(void);                        /* call from blocking waits: queues key events */
+
+/* ---- mem.c: 8K pages, work page in slot 3, pane store ---- */
+#define MAX_ENTRIES 1024
+struct ent {
+    uint8_t attr;
+    uint8_t sel;
+    uint32_t size;
+    uint8_t nlen;
+    char name[256];
+};
+extern uint8_t work_page;
+#define MAP_WORK() reg_write(0x53, work_page)
+uint8_t mem_init(void);                       /* 0 if pages cannot be allocated */
+void mem_exit(void);
+void st_clear(uint8_t pane);
+uint16_t st_count(uint8_t pane);
+uint8_t st_add(uint8_t pane, uint8_t attr, uint32_t size, const char *name, uint8_t sorted);   /* 0 = full */
+void st_get(uint8_t pane, uint16_t i, struct ent *e);
+uint8_t st_sel(uint8_t pane, uint16_t i);
+void st_set_sel(uint8_t pane, uint16_t i, uint8_t on);
+uint16_t st_find(uint8_t pane, const char *name);   /* index, or 0xFFFF */
+uint16_t bank_alloc(void);                    /* page in L, 0x00FF-style failure: returns 0xFFFF */
+void bank_free(uint8_t page) __z88dk_fastcall;
 
 /* ---- esp.c ---- */
 extern char esp_version[33];
@@ -117,8 +218,8 @@ uint8_t parse_ip(const char *s, uint8_t *ip);
 #define RX_NONE 0
 #define RX_OK   1
 #define RX_BAD  2
-extern uint8_t rx_frame[];   /* type, seq, len lo, len hi, payload..., crc lo, crc hi */
-extern uint8_t tx_frame[];   /* SOF, type, seq, len lo, len hi, payload..., crc */
+#define rx_frame ((uint8_t *)RX_FRAME) /* type, seq, len lo, len hi, payload..., crc lo, crc hi */
+#define tx_frame ((uint8_t *)TX_FRAME) /* SOF, type, seq, len lo, len hi, payload..., crc */
 #define RX_TYPE    (rx_frame[0])
 #define RX_SEQ     (rx_frame[1])
 #define RX_LEN     (*(uint16_t *)&rx_frame[2])
@@ -130,18 +231,46 @@ void proto_resend(void);
 void proto_send_nak(void);
 
 /* ---- rpc.c ---- */
-#define RPC_CONTINUE 0
-#define RPC_BYE      1
+#define RPC_CONTINUE   0
+#define RPC_BYE        1
+#define RPC_REDISPATCH 2                      /* rx_frame holds a new request: dispatch it again */
 void rpc_reset(void);                         /* close handles, abort writes */
 uint8_t rpc_dispatch(void);                   /* handle rx_frame, send reply */
+
+/* ---- upcall.c (Next -> PC, sent as the reply to PING) ---- */
+typedef uint16_t (*up_build_fn)(uint8_t *out);                 /* writes the payload, returns its length */
+typedef void (*up_done_fn)(uint8_t ok, const uint8_t *p, uint16_t len);   /* ok = 0: p is an ERROR payload or 0 */
+void up_request(uint8_t type, up_build_fn build, up_done_fn done, uint8_t timeout_s, uint8_t once);
+uint8_t up_pending(void);
+void up_cancel(void);                         /* link lost: done(0) */
+uint16_t up_send(uint8_t seq);                /* rpc.c PING: payload into TX_PAYLOAD, returns len; type via up_type() */
+uint8_t up_type(void);
+uint8_t up_wait(uint8_t seq);                 /* RPC_CONTINUE or RPC_REDISPATCH */
 
 /* ---- fs.c (payload encoders return 0 or a protocol error code) ---- */
 uint8_t fs_error(void);                       /* errno -> protocol error code */
 uint16_t fs_drives(uint8_t *out);             /* returns payload length */
+uint8_t fs_drive_count(void);
+uint8_t fs_drive_letter(uint8_t i);
 uint8_t fs_list(const char *path, uint16_t offset, uint8_t *out, uint16_t *len);
 uint8_t fs_stat(const char *path, uint8_t *out, uint16_t *len);
 void fs_list_reset(void);
 void fs_scan_drives(void);                    /* start-up: existence + free space, cached */
 uint16_t p3_set_message(uint16_t alert) __z88dk_fastcall;   /* 0 = no ALERT prompts; returns old */
+const char *err_text(uint8_t code);
+
+/* ---- ui.c ---- */
+extern uint8_t link_up;                       /* a frame has been received on the current connection */
+void ui_init(void);
+uint8_t ui_poll(void);                        /* keys + redraw; 1 = user confirmed quit */
+void ui_connected(void);
+void ui_disconnected(void);
+void ui_job_status(uint16_t id, uint16_t fdone, uint16_t ftotal, uint32_t bdone, uint32_t btotal, const char *name, uint8_t state);
+void ui_stats(void);                          /* title counters, throttled by caller */
+uint8_t ui_want_ip(uint8_t *ip);              /* 1 once after the user entered a PC IP with P */
+void task_run(uint8_t frames);                /* runs local SD work for up to n frames */
+uint8_t task_busy(void);
+void ui_link_text(const char *s);             /* "Connected", "Looking for the PC..." */
+void ui_pc_text(const char *s);               /* PC address/host */
 
 #endif

@@ -9,7 +9,9 @@
 #>
 param(
     [string]$Z88dk = 'C:\z88dk',
-    [switch]$AllowWarnings
+    [switch]$AllowWarnings,
+    # Emulator build: fixed RAM pages instead of NextZXOS IDE_BANK (CSpect's esxDOS lacks it). Never deploy.
+    [switch]$Emulator
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,14 +23,14 @@ $src = Join-Path $root 'src'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$sources = @('main.c', 'screen.c', 'proto.c', 'rpc.c', 'fs.c', 'esp.c', 'cfg.c', 'uart.asm', 'crc.asm') |
+$sources = @('main.c', 'tile.c', 'kbd.c', 'mem.c', 'ui.c', 'upcall.c', 'proto.c', 'rpc.c', 'fs.c', 'esp.c', 'cfg.c', 'uart.asm', 'crc.asm') |
     ForEach-Object { Join-Path $src $_ }
 
 $log = Join-Path $out 'build.log'
 $zccArgs = @(
     '+zxn', '-subtype=nex', '-clib=sdcc_iy', '-startup=31', '-SO3', '--max-allocs-per-node200000',
     '--opt-code-size', '-pragma-define:CRT_INITIALIZE_BSS=1', '-m', '-create-app', "-I$src", '-o', 'NXFT'
-) + $sources
+) + $(if ($Emulator) { @('-DNXFT_FIXED_PAGES') } else { @() }) + $sources
 
 Push-Location $out
 try {

@@ -62,9 +62,11 @@ public sealed record ListPage(bool More, IReadOnlyList<DirEntry> Entries);
 
 public sealed record OpenWriteRequest(uint Size, DateTime? Modified, string Path);
 
-public sealed record StatusNotice(ushort JobId, ushort FilesDone, ushort FilesTotal, uint BytesDone, uint BytesTotal, string Name);
+public sealed record StatusNotice(ushort JobId, ushort FilesDone, ushort FilesTotal, uint BytesDone, uint BytesTotal, string Name,
+    JobStatusState State = JobStatusState.Running);
 
-public sealed record JobRequest(JobOperation Operation, Side Source, Side Destination, string DestinationDir, IReadOnlyList<string> Paths);
+public sealed record JobRequest(JobOperation Operation, Side Source, Side Destination, string DestinationDir, IReadOnlyList<string> Paths,
+    JobConflictPolicy Conflict = JobConflictPolicy.Ask);
 
 public sealed record ErrorPayload(ErrorCode Code, string Message);
 
@@ -246,12 +248,13 @@ public static class Messages
 
     // --- STATUS ---
     public static byte[] EncodeStatus(StatusNotice m) =>
-        new PayloadWriter().U16(m.JobId).U16(m.FilesDone).U16(m.FilesTotal).U32(m.BytesDone).U32(m.BytesTotal).Str(Truncate(m.Name)).ToArray();
+        new PayloadWriter().U16(m.JobId).U16(m.FilesDone).U16(m.FilesTotal).U32(m.BytesDone).U32(m.BytesTotal).Str(Truncate(m.Name)).U8((byte)m.State).ToArray();
 
     public static StatusNotice DecodeStatus(ReadOnlySpan<byte> p)
     {
         var r = new PayloadReader(p);
-        return new StatusNotice(r.U16(), r.U16(), r.U16(), r.U32(), r.U32(), r.Str());
+        var notice = new StatusNotice(r.U16(), r.U16(), r.U16(), r.U32(), r.U32(), r.Str());
+        return r.Remaining > 0 ? notice with { State = (JobStatusState)r.U8() } : notice;
     }
 
     // --- JOB upcall ---
@@ -260,7 +263,7 @@ public static class Messages
         var w = new PayloadWriter().U8((byte)m.Operation).U8((byte)m.Source).U8((byte)m.Destination).Str(m.DestinationDir).U8((byte)m.Paths.Count);
         foreach (var path in m.Paths)
             w.Str(path);
-        return w.ToArray();
+        return w.U8((byte)m.Conflict).ToArray();
     }
 
     public static JobRequest DecodeJob(ReadOnlySpan<byte> p)
@@ -274,7 +277,8 @@ public static class Messages
         var paths = new List<string>(count);
         for (var i = 0; i < count; i++)
             paths.Add(r.Str());
-        return new JobRequest(op, src, dst, dir, paths);
+        var conflict = r.Remaining > 0 ? (JobConflictPolicy)r.U8() : JobConflictPolicy.Ask;
+        return new JobRequest(op, src, dst, dir, paths, conflict);
     }
 
     // --- ERROR ---

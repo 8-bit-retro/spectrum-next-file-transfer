@@ -9,9 +9,9 @@
 
 #define NO_HANDLE 0xFF
 
-static struct esx_dirent_lfn dirent;
+static struct esx_dirent_lfn __at(W_DIRENT) dirent;
 static uint8_t list_handle = NO_HANDLE;
-static char list_path[256];
+static char __at(W_LISTPATH) list_path[256];
 static uint16_t list_pos;        /* entries (excluding . and ..) already sent */
 static uint8_t list_pending;     /* dirent holds an entry not yet sent */
 
@@ -69,8 +69,7 @@ static uint32_t getfree_drive(uint8_t letter) __z88dk_fastcall __naked
  * +3DOS DOS_SET_MESSAGE ($014E) through M_P3DOS: HL = 0 disables ALERT prompts ("drive not ready -
  * retry/cancel"), otherwise re-enables them with HL as the ALERT routine. Returns the previous routine.
  * Without this, probing an unmapped drive letter waits for a key behind our screen.
- * NextZXOS 128K calls need the stack below 0xBFE0, so a temporary one is set up in rx_frame
- * (only ever called when no frame is being handled).
+ * NextZXOS 128K calls need the stack below 0xBFE0, so a temporary one is used (TEMP_SP).
  */
 static uint16_t saved_sp;
 
@@ -84,7 +83,7 @@ uint16_t p3_set_message(uint16_t alert) __z88dk_fastcall __naked
         ld a,0xFF               ; A = FF: enable with HL
     sm_set:
         ld (_saved_sp),sp
-        ld sp,_rx_frame + 256
+        ld sp,TEMP_SP
         exx
         ld de,0x014E
         ld c,7
@@ -196,11 +195,20 @@ void fs_scan_drives(void)
             fmt_secs(s, t);
             s += strlen(s);
         }
-        scr_line(12, summary);
+        scr_event(summary);
     }
     *s = 0;
-    scr_line(12, summary);
-    scr_event("");
+    scr_event(summary);
+}
+
+uint8_t fs_drive_count(void)
+{
+    return drive_count;
+}
+
+uint8_t fs_drive_letter(uint8_t i)
+{
+    return drives[i].letter;
 }
 
 uint16_t fs_drives(uint8_t *out)
@@ -303,7 +311,7 @@ static uint8_t same_name(const char *a, const char *b)
 
 static uint8_t stat_in_parent(const char *path, const char *leaf, uint8_t *out, uint16_t *len)
 {
-    static char parent[256];
+    static char __at(W_PARENT) parent[256];
     uint16_t plen = (uint16_t)(leaf - path);
     uint8_t h, found = 0;
     struct esx_dirent_slice *slice;

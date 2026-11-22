@@ -1,9 +1,13 @@
 /*
- * NXFT.NEX - Spectrum Next side of NXFT (phase 4: RPC executor with a status screen).
+ * NXFT.NEX - Spectrum Next side of NXFT: dual-pane browser + RPC executor for the PC app.
  *
  * Runs at 28 MHz (nextreg 0x07 saved and restored on every exit path). Interrupts stay enabled
- * with the ROM IM1 handler, which keeps FRAMES (timeouts) and LAST_K (keyboard) up to date;
- * IY is reserved by the compiler (-clib=sdcc_iy on +zxn) so the handler is safe.
+ * with the ROM IM1 handler, which keeps FRAMES (timeouts) up to date; IY is reserved by the
+ * compiler (-clib=sdcc_iy on +zxn) so the handler is safe.
+ *
+ * The link is a state machine so the UI stays usable while there is no PC: each step that talks to
+ * the ESP blocks for at most a few seconds, and every retry cycle starts with UDP discovery again
+ * (the PC app may have been restarted on another address).
  */
 #include <string.h>
 #include "nxft.h"
@@ -11,8 +15,11 @@
 __sfr __banked __at 0x243B NR_SELECT;
 __sfr __banked __at 0x253B NR_DATA;
 
-#define QUIT 1
-#define LOST 0
+#define S_ESP      0
+#define S_DISCOVER 1
+#define S_CONNECT  2
+#define S_SERVE    3
+#define S_WAIT     4
 
 /* UART clock per video timing (nextreg 0x11 bits 2:0). */
 static const uint32_t video_clock[8] = {
@@ -22,6 +29,9 @@ static const uint32_t video_clock[8] = {
 static uint8_t pc_ip[4];
 static uint16_t pc_port;
 static char pc_host[25];
+
+static uint8_t state, next_state;
+static uint16_t wait_from, wait_len, last_rx;
 
 uint8_t reg_read(uint8_t reg)
 {
@@ -40,41 +50,6 @@ void uart_set_baud(uint32_t baud)
     uart_set_prescaler((uint16_t)(video_clock[reg_read(0x11) & 7] / baud));
 }
 
-/* Waits n frames; 1 if BREAK was pressed. */
-static uint8_t wait_or_break(uint16_t n)
-{
-    uint16_t start = FRAMES;
-    while ((uint16_t)(FRAMES - start) < n)
-        if (key_break())
-            return 1;
-    return 0;
-}
-
-static void show_info(void)
-{
-    char buf[40];
-    char *p;
-    uint8_t v = reg_read(0x01), sub = reg_read(0x0E);
-
-    p = str_cpy(buf, "Core ");
-    p = fmt_u32(p, v >> 4);
-    *p++ = '.';
-    p = fmt_u32(p, v & 15);
-    *p++ = '.';
-    p = fmt_u32(p, sub);
-    p = str_cpy(p, "  Timing ");
-    fmt_u32(p, reg_read(0x11) & 7);
-    scr_line(2, buf);
-
-    p = str_cpy(buf, "ESP ");
-    str_cpy(p, esp_version[0] ? esp_version : "?");
-    scr_line(3, buf);
-
-    p = str_cpy(buf, "Next IP ");
-    fmt_ip(p, esp_ip);
-    scr_line(4, buf);
-}
-
 static void show_pc(void)
 {
     char buf[48];
@@ -86,160 +61,201 @@ static void show_pc(void)
         *p++ = ' ';
         str_cpy(p, pc_host);
     }
-    scr_line(5, buf);
+    ui_pc_text(buf);
 }
 
-/* Manual entry of the PC's IPv4 address. 0 if BREAK. */
-static uint8_t prompt_ip(void)
+static void wait_then(uint16_t frames, uint8_t then)
 {
-    char buf[24];
-    char entry[16];
-    uint8_t n = 0, k;
-
-    entry[0] = 0;
-    for (;;) {
-        str_cpy(str_cpy(buf, "PC IP? "), entry);
-        scr_status(buf);
-        k = 0;
-        while (!k) {
-            if (key_break())
-                return 0;
-            k = key_get();
-        }
-        if (k == 13) {
-            if (parse_ip(entry, pc_ip)) {
-                pc_port = TCP_PORT_DEFAULT;
-                pc_host[0] = 0;
-                return 1;
-            }
-            scr_error("Not an IPv4 address");
-        } else if (k == 12) {           /* DELETE */
-            if (n)
-                entry[--n] = 0;
-        } else if (((k >= '0' && k <= '9') || k == '.') && n < 15) {
-            entry[n++] = (char)k;
-            entry[n] = 0;
-        }
-    }
+    state = S_WAIT;
+    wait_from = FRAMES;
+    wait_len = frames;
+    next_state = then;
 }
 
-static uint8_t serve(void)
+/* Shows a link state now: the next step may block for seconds. */
+static void link_text(const char *s)
 {
-    uint16_t last = FRAMES, shown = FRAMES;
-    uint8_t r, first = 1;
+    ui_link_text(s);
+    ui_poll();
+}
 
-    for (;;) {
-        if (key_break())
-            return QUIT;
-        r = proto_poll();
-        if (r == RX_OK) {
-            last = FRAMES;
-            if (first) {
-                scr_status("Connected");
-                first = 0;
-            }
-            if (rpc_dispatch() == RPC_BYE)
-                return LOST;
-        } else if (r == RX_BAD) {
-            ++stats.crc_errors;
-            proto_send_nak();
-        } else if ((uint16_t)(FRAMES - last) > 10 * FPS) {
-            scr_error("Link lost: no request for 10 s");
-            return LOST;
-        }
-        if ((uint16_t)(FRAMES - shown) >= FPS / 4) {
-            scr_stats();
-            shown = FRAMES;
-        }
+static void drop_link(void)
+{
+    esp_disconnect();
+    rpc_reset();
+    if (link_up)
+        ui_disconnected();
+    link_text("Disconnected");
+}
+
+/* One pass of the connected loop. 1 = link lost. */
+static uint8_t serve_step(void)
+{
+    uint8_t r = proto_poll();
+
+    if (r == RX_OK) {
+        last_rx = FRAMES;
+        if (!link_up)
+            ui_connected();
+        /* Request window: the PC waits for our reply, so SD work cannot overrun the UART FIFO. */
+        task_run(FPS * 2 / 5);
+        do {
+            r = rpc_dispatch();
+            last_rx = FRAMES;
+        } while (r == RPC_REDISPATCH);
+        return r == RPC_BYE;
     }
+    if (r == RX_BAD) {
+        ++stats.crc_errors;
+        proto_send_nak();
+    } else if ((uint16_t)(FRAMES - last_rx) > 10 * FPS) {
+        scr_event("Link lost: no request from the PC for 10 s");
+        return 1;
+    }
+    return 0;
 }
 
 static void run(void)
 {
-    uint8_t ask = 0, fails = 0;
+    uint16_t shown = FRAMES;
+    uint8_t ip[4];
 
+    state = S_ESP;
     for (;;) {
-        scr_status("Starting ESP...");
-        if (!esp_init()) {
-            scr_error("ESP not responding");
-            if (wait_or_break(3 * FPS))
-                return;
-            continue;
-        }
-        show_info();
+        if (ui_poll())
+            break;
 
-        pc_host[0] = 0;
-        if (ask) {
-            if (!prompt_ip())
-                return;
+        if (ui_want_ip(ip)) {
+            if (state == S_SERVE)
+                drop_link();
+            memcpy(pc_ip, ip, 4);
+            pc_port = TCP_PORT_DEFAULT;
+            pc_host[0] = 0;
             cfg_save(pc_ip, pc_port);
-        } else {
-            scr_status("Looking for the PC (UDP 2351)...");
+            show_pc();
+            state = S_CONNECT;
+        }
+
+        switch (state) {
+        case S_ESP:
+            link_text("Starting ESP...");
+            if (esp_init()) {
+                state = S_DISCOVER;
+            } else {
+                ui_link_text("ESP not responding - retrying");
+                wait_then(3 * FPS, S_ESP);
+            }
+            break;
+
+        case S_DISCOVER:
+            link_text("Looking for the PC...");
+            pc_host[0] = 0;
             if (esp_discover(pc_ip, &pc_port, pc_host)) {
                 cfg_save(pc_ip, pc_port);
-            } else if (!cfg_load(pc_ip, &pc_port)) {
-                scr_error("No reply; no C:/SYS/NXFT.CFG");
-                if (!prompt_ip())
-                    return;
-                cfg_save(pc_ip, pc_port);
+                show_pc();
+                state = S_CONNECT;
+            } else if (cfg_load(pc_ip, &pc_port)) {
+                show_pc();
+                state = S_CONNECT;
+            } else {
+                ui_link_text("No PC found (P = enter its IP)");
+                wait_then(5 * FPS, S_DISCOVER);
             }
-        }
-        show_pc();
-        ask = 0;
+            break;
 
-        scr_status("Connecting...");
-        if (!esp_connect(pc_ip, pc_port)) {
-            scr_error("TCP connect failed - PC app on?");
-            if (++fails >= 3) {
-                ask = 1;   /* offer manual entry after repeated failures */
-                fails = 0;
+        case S_CONNECT:
+            link_text("Connecting...");
+            if (esp_connect(pc_ip, pc_port)) {
+                link_text("Waiting for the PC app...");
+                last_rx = FRAMES;
+                state = S_SERVE;
+            } else {
+                ui_link_text("PC app not answering (P = IP)");
+                wait_then(2 * FPS, S_DISCOVER);
             }
-            if (wait_or_break(2 * FPS))
-                return;
-            continue;
+            break;
+
+        case S_SERVE:
+            if (serve_step()) {
+                drop_link();
+                wait_then(FPS, S_DISCOVER);
+            }
+            break;
+
+        case S_WAIT:
+            if ((uint16_t)(FRAMES - wait_from) >= wait_len)
+                state = next_state;
+            break;
         }
-        fails = 0;
-        scr_status("Waiting for the PC app...");
-        scr_error("");
-        {
-            uint8_t r = serve();
-            esp_disconnect();
-            rpc_reset();
-            if (r == QUIT)
-                return;
+
+        if (state != S_SERVE)
+            task_run(FPS / 10);
+        if ((uint16_t)(FRAMES - shown) >= FPS / 4) {
+            ui_stats();
+            shown = FRAMES;
         }
-        scr_status("Disconnected - retrying");
-        if (wait_or_break(FPS))
-            return;
     }
+    if (state == S_SERVE)
+        esp_disconnect();
+}
+
+static void fatal(const char *s)
+{
+    t_put(ROWS / 2, 0, C_ERROR, s, COLS);
+    t_put(ROWS / 2 + 1, 0, C_NORMAL, " Press BREAK (CAPS SHIFT + SPACE) to quit", COLS);
+    while (!key_break()) {
+    }
+}
+
+/* No pages, so no tilemap (it would overwrite BASIC): red border until BREAK. */
+static void fatal_border(void)
+{
+    __asm
+        ld a,2
+        out (0xFE),a
+    __endasm;
+    while (!key_break()) {
+    }
+    __asm
+        xor a
+        out (0xFE),a
+    __endasm;
 }
 
 int main(void)
 {
     uint8_t saved_turbo = reg_read(0x07) & 3;
-    uint16_t old_alert = 0;
+    uint16_t old_alert;
 
     reg_write(0x07, 3);   /* 28 MHz */
     __asm
         ei
     __endasm;
 
-    scr_init();
+    if (!mem_init()) {
+        mem_exit();
+        fatal_border();
+        reg_write(0x07, saved_turbo);
+        return 1;
+    }
+    t_init();
     if (crc16(0xFFFF, "123456789", 9) != 0x29B1) {
-        scr_error("CRC-16 self-test failed");
-        while (!key_break()) {
-        }
+        fatal(" CRC-16 self-test failed");
     } else {
         old_alert = p3_set_message(0);   /* failing disk calls must return, not prompt */
+        rpc_reset();
         cfg_read();
-        scr_status("Reading drives...");
+        t_put(ROWS / 2, 0, C_NORMAL, " " NXFT_APP_VERSION " - reading drives...", COLS);
         fs_scan_drives();
+        ui_init();
         run();
+        rpc_reset();
         if (old_alert)
             p3_set_message(old_alert);
     }
 
-    scr_status("Bye");
+    mem_exit();     /* copies page 11 back through tx_frame (ULA memory), so ... */
+    t_exit();       /* ... the ULA screen is cleared after it */
     reg_write(0x07, saved_turbo);
     return 0;
 }

@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-22 (phase 4). Branch: `feature/phase4-next-comms` (`main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-22 (phase 5, awaiting hardware test). Branch: `feature/phase5-next-ui` (from `feature/phase4-next-comms`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -10,7 +10,7 @@ Last updated: 2026-11-22 (phase 4). Branch: `feature/phase4-next-comms` (`main` 
 | 2 | Core (link, server, file systems, transfer engine), Simulator, integration tests | **Done** — 49/49 tests pass |
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
-| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | Not started — **next** |
+| 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Built** — PC side tested (52/52); Next UI checked in CSpect (render, keys, prompts); **hardware test pending** |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | PC side partly done (`NextConnection.SetBaudAsync`) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
@@ -127,11 +127,59 @@ drives=CD
 - **Throughput ~4.5–5 KB/s** at 115200 (1.1 MB: PC→Next 220 s, Next→PC 248 s), target 9–10 KB/s. 4096-byte
   chunks gave 217 s vs 220 s at 2048, so the cost is per byte, not per request. Next step: time the phases of a
   request on the Next (UART RX, SD I/O, TX) before changing anything.
-- After 3 failed TCP connects the Next asks for the IP; it should first rerun discovery (the PC app may just
-  have been restarted).
 - Free space 0 (above); received files are not given their source timestamp (no esxDOS call used yet).
 - Recursive delete on the Next shows no progress in the PC app until the folder is gone.
 - Proper drive enumeration (above).
+
+## Phase 5 — Next UI (`NXFT.NEX` 0.5, built 2026-11-22)
+
+**Memory (the constraint of this phase).** Main RAM was full, so:
+- 10 × 8K pages are allocated with IDE_BANK (`mem.c`, own M_P3DOS wrapper on a temporary stack at 0x5B00):
+  1 work page, 1 save page, 4 pages per pane. They are freed on exit. The emulator build
+  (`build.ps1 -Emulator`) uses fixed pages 0x60+ instead, because CSpect has no IDE_BANK. **Never deploy it.**
+- Slot 3 (0x6000) normally holds the **work page**: `rx_frame` and all 256-byte path buffers (addresses in `nxft.h`).
+  Pane pages and page 11 swap in there briefly. `proto_poll` re-maps it if anything left another page in
+  slot 3 (counted as "MMU n" in the title bar; should stay absent).
+- The **tilemap** (80×32, text mode, attributes) and font live in **page 11** (bank 5 + 0x2000; the
+  hardware reads bank 5 directly). Page 11's BASIC contents are copied to the save page at start-up and
+  copied back on exit. `tx_frame` is in the ULA screen memory at 0x4000 (ULA display off). Strings
+  passed to `t_put` must be in main RAM.
+- Result: code to 0xE63B, BSS to 0xF007, about 3.9 KB of stack.
+
+**Structure.** `tile.c` (tilemap, palette pairs), `kbd.c` (matrix decode, repeat, queue filled during
+blocking ESP waits), `mem.c` (pages, pane store: index + records, binary-insertion sort for Next
+listings, max 1024 entries), `upcall.c`, `ui.c` (panes, keys, prompts, Next-side tasks, upcall
+builders), `main.c` (link state machine). `screen.c` is gone.
+- Next-side SD work runs as a resumable **task** in small steps: while connected only in the "request
+  window" (after a request arrives, before the reply, ≤0.4 s), offline continuously. Recursive delete is
+  iterative, with one directory handle open at a time.
+- **Upcalls:** one pending at a time, sent as the PING reply. While one is pending, commands are
+  refused ("Busy"); navigation still works. JOB is never re-sent (`once`).
+- **Link state machine:** every retry cycle rediscovers first (closes the phase 4 open item). Link state
+  is shown in the title bar, so retries don't overwrite operation messages. **P** enters the PC IP by hand.
+
+**Protocol additions** (protocol.md §4; backwards compatible, as optional trailing bytes):
+- JOB `conflict` byte; the Next's **O** key cycles skip / overwrite / keep both.
+- STATUS `state` byte: the PC sends a final STATUS when a job involving the Next ends, and the Next
+  then refreshes both panes.
+- New upcalls `PC_MKDIR` / `PC_DELETE` (to the Recycle Bin via the app; permanent in Core without a
+  delegate) / `PC_RENAME`.
+- Tests: 52/52 (+3).
+
+**Keys:** arrows move; Left/Right switch pane; SYM SHIFT + arrows = page / top / end; ENTER open;
+DELETE parent; SPACE select; A all/none; C copy; M move; R rename; K mkdir; D delete (Y/N); F refresh;
+O conflict policy; X cancel the job; P PC IP; BREAK quit (Y/N). No PS/2 F-keys (NextZXOS uses them
+for reset/video).
+
+**Checked in CSpect 4.5.1** (emulator build, keys injected as CAPS SHIFT+digit, since CSpect ignores
+injected PC arrows): the tilemap text mode renders correctly; palette, divider, key bar, drive list,
+cursor movement, ENTER into a drive, mkdir prompt and line editor, BREAK prompt. CSpect's host-folder
+esxDOS returns empty listings and its mkdir silently does nothing, so SD and link behaviour is
+**unverified until the hardware test**.
+
+**Deferred:** mouse (moved to phase 7), Shift-range selection, Next→Next / PC→PC copies from the Next
+UI. Rendering is not yet budgeted per frame: fine at 115200, to revisit for phase 6's higher rates
+(512-byte UART FIFO).
 
 ## Environment notes
 

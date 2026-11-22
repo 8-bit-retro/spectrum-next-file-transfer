@@ -303,6 +303,61 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task JobUpcall_ConflictPolicyAndFinalStatus()
+    {
+        await using var rig = await Rig.StartAsync();
+        File.WriteAllBytes(rig.PcPath("a.bin"), Rig.RandomBytes(3000, 21));
+        File.WriteAllBytes(rig.SimPath("C:/a.bin"), Rig.RandomBytes(10, 22));
+        var statuses = new List<StatusNotice>();
+        rig.Sim.StatusReceived += (_, s) => { lock (statuses) statuses.Add(s); };
+
+        async Task<ushort> SubmitAsync(JobConflictPolicy policy)
+        {
+            var reply = await rig.Sim.UpcallAsync(MessageType.Job, Messages.EncodeJob(
+                new JobRequest(JobOperation.Copy, Side.Pc, Side.Next, "C:/", [rig.PcPath("a.bin")], policy))).WaitAsync(TimeSpan.FromSeconds(10));
+            var id = Messages.DecodeU16(reply.Payload.Span);
+            await rig.Engine.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            return id;
+        }
+
+        // Skip leaves the existing file; Overwrite replaces it; KeepBoth adds "a (2).bin". The engine's default resolver
+        // would skip, so Overwrite and KeepBoth prove the policy is applied.
+        await SubmitAsync(JobConflictPolicy.Skip);
+        Assert.Equal(10, new FileInfo(rig.SimPath("C:/a.bin")).Length);
+        var overwriteId = await SubmitAsync(JobConflictPolicy.Overwrite);
+        Assert.Equal(File.ReadAllBytes(rig.PcPath("a.bin")), File.ReadAllBytes(rig.SimPath("C:/a.bin")));
+        await SubmitAsync(JobConflictPolicy.KeepBoth);
+        Assert.True(File.Exists(rig.SimPath("C:/a (2).bin")));
+
+        await Task.Delay(200);
+        lock (statuses)
+            Assert.Contains(statuses, s => s.JobId == overwriteId && s.State == JobStatusState.Done && s.FilesDone == s.FilesTotal);
+    }
+
+    [Fact]
+    public async Task PcFileUpcalls_MkDirRenameDelete()
+    {
+        await using var rig = await Rig.StartAsync();
+        async Task<Frame> CallAsync(MessageType type, byte[] payload) =>
+            await rig.Sim.UpcallAsync(type, payload).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(MessageType.PcMkDir.ResponseOf(), (await CallAsync(MessageType.PcMkDir, Messages.EncodePath(rig.PcPath("new")))).Type);
+        Assert.True(Directory.Exists(rig.PcPath("new")));
+        File.WriteAllText(Path.Combine(rig.PcPath("new"), "f.txt"), "x");
+
+        Assert.Equal(MessageType.PcRename.ResponseOf(),
+            (await CallAsync(MessageType.PcRename, Messages.EncodeRename(rig.PcPath("new"), rig.PcPath("renamed")))).Type);
+        Assert.True(Directory.Exists(rig.PcPath("renamed")));
+
+        // No recycle delegate in the rig, so the delete is permanent and recursive.
+        Assert.Equal(MessageType.PcDelete.ResponseOf(), (await CallAsync(MessageType.PcDelete, Messages.EncodePath(rig.PcPath("renamed")))).Type);
+        Assert.False(Directory.Exists(rig.PcPath("renamed")));
+
+        var missing = await CallAsync(MessageType.PcDelete, Messages.EncodePath(rig.PcPath("renamed")));
+        Assert.Equal(ErrorCode.NotFound, Messages.DecodeError(missing.Payload.Span).Code);
+    }
+
+    [Fact]
     public async Task UpcallError_IsReturnedToNext()
     {
         await using var rig = await Rig.StartAsync();

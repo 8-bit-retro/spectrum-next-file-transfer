@@ -16,7 +16,7 @@
 struct handle {
     uint8_t mode;
     uint8_t esx;
-    char path[256];
+    char *path;                 /* 256 bytes in the work page */
 };
 
 static struct handle handles[MAX_HANDLES];
@@ -28,8 +28,8 @@ static const uint8_t *rp;     /* request payload read pointer */
 static const uint8_t *rend;   /* end of request payload */
 static uint8_t bad;           /* request payload was short */
 
-static char path_a[256];
-static char path_b[256];
+static char __at(W_PATH_A) path_a[256];
+static char __at(W_PATH_B) path_b[256];
 
 static const uint32_t crc32_nibble[16] = {
     0x00000000UL, 0x1DB71064UL, 0x3B6E20C8UL, 0x26D930ACUL, 0x76DC4190UL, 0x6B6B51F4UL, 0x4DB26158UL, 0x5005713CUL,
@@ -143,6 +143,8 @@ void rpc_reset(void)
 {
     uint8_t i;
     for (i = 0; i < MAX_HANDLES; ++i)
+        handles[i].path = (char *)(W_HPATH + (uint16_t)i * 256);
+    for (i = 0; i < MAX_HANDLES; ++i)
         if (handles[i].mode != H_FREE)
             close_handle(&handles[i], 1);
     fs_list_reset();
@@ -164,14 +166,31 @@ static void core_version(char *dst)
 
 static void show(const char *what, const char *path)
 {
-    char line[40];
+    char line[80];
     char *p = str_cpy(line, what);
-    uint8_t room = (uint8_t)(32 - (p - line));
+    uint8_t room = (uint8_t)(78 - (p - line));
     uint16_t n = strlen(path);
     if (n > room)
         path += n - room;   /* keep the tail of long paths */
     str_cpy(p, path);
     scr_event(line);
+}
+
+const char *err_text(uint8_t code)
+{
+    switch (code) {
+    case E_NOTFOUND: return "Not found";
+    case E_EXISTS: return "Already exists";
+    case E_ACCESS: return "Access denied";
+    case E_DISKFULL: return "Disk full";
+    case E_BADPATH: return "Bad path";
+    case E_BADHANDLE: return "Bad handle";
+    case E_NOTEMPTY: return "Directory not empty";
+    case E_UNSUPPORTED: return "Not supported";
+    case E_BUSY: return "Busy";
+    case 12: return "Cancelled";
+    default: return "I/O error";
+    }
 }
 
 /* ---- dispatcher ---- */
@@ -189,6 +208,9 @@ uint8_t rpc_dispatch(void)
     uint8_t i, mode;
     uint16_t n, want;
     uint32_t v;
+
+    if (type & MT_RESPONSE)
+        return RPC_CONTINUE;      /* a late answer to an upcall we stopped waiting for */
 
     ++stats.requests;
 
@@ -225,6 +247,10 @@ uint8_t rpc_dispatch(void)
         break;
 
     case MT_PING:
+        if (up_pending()) {
+            rtype = up_type();
+            len = up_send(seq);
+        }
         break;
 
     case MT_DRIVES:
@@ -409,23 +435,18 @@ uint8_t rpc_dispatch(void)
         break;
 
     case MT_STATUS: {
-        char line[40];
-        char *p;
-        get_u16();                        /* job id */
+        uint16_t id, total;
+        uint32_t bdone;
+        id = get_u16();
         n = get_u16();                    /* files done */
-        want = get_u16();                 /* files total */
-        get_u32();
-        get_u32();
+        total = get_u16();
+        bdone = get_u32();
+        v = get_u32();                    /* bytes total */
         get_str(path_a);
         if (bad)
             break;
-        p = str_cpy(line, "Job ");
-        p = fmt_u32(p, n);
-        *p++ = '/';
-        p = fmt_u32(p, want);
-        *p++ = ' ';
-        *p = 0;
-        show(line, path_a);
+        mode = rp < rend ? *rp : 0;       /* optional state byte (phase 5) */
+        ui_job_status(id, n, total, bdone, v, path_a, mode);
         break;
     }
 
@@ -450,19 +471,8 @@ uint8_t rpc_dispatch(void)
         msg = "Malformed request";
     }
     if (err) {
-        if (!*msg) {
-            switch (err) {
-            case E_NOTFOUND: msg = "Not found"; break;
-            case E_EXISTS: msg = "Already exists"; break;
-            case E_ACCESS: msg = "Access denied"; break;
-            case E_DISKFULL: msg = "Disk full"; break;
-            case E_BADPATH: msg = "Bad path"; break;
-            case E_BADHANDLE: msg = "Bad handle"; break;
-            case E_NOTEMPTY: msg = "Directory not empty"; break;
-            case E_BUSY: msg = "Busy"; break;
-            default: msg = "I/O error"; break;
-            }
-        }
+        if (!*msg)
+            msg = err_text(err);
         len = reply_error(err, msg);
         rtype = MT_ERROR;
     }
@@ -470,5 +480,7 @@ uint8_t rpc_dispatch(void)
     proto_send(rtype, seq, len);
     last_seq = seq;
     have_last = 1;
+    if (type == MT_PING && rtype != MT_PING + MT_RESPONSE && rtype != MT_ERROR)
+        return up_wait(seq);
     return result;
 }

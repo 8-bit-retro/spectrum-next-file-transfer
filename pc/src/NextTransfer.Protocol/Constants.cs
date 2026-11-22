@@ -45,6 +45,9 @@ public enum MessageType : byte
     PcList = 0x41,
     Job = 0x42,
     Cancel = 0x43,
+    PcMkDir = 0x44,
+    PcDelete = 0x45,
+    PcRename = 0x46,
 
     Pong = Ping | ProtocolConstants.ResponseFlag,
     Nak = 0xFE,
@@ -78,6 +81,24 @@ public enum JobOperation : byte
 {
     Copy = 0,
     Move = 1,
+}
+
+/// <summary>Conflict policy carried by a JOB upcall (optional trailing byte; absent = Ask).</summary>
+public enum JobConflictPolicy : byte
+{
+    Ask = 0,
+    Overwrite = 1,
+    Skip = 2,
+    KeepBoth = 3,
+}
+
+/// <summary>Job state carried by STATUS (optional trailing byte; absent = Running).</summary>
+public enum JobStatusState : byte
+{
+    Running = 0,
+    Done = 1,
+    Failed = 2,
+    Cancelled = 3,
 }
 
 public enum CloseMode : byte
