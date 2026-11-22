@@ -1,0 +1,474 @@
+/*
+ * NXFT - RPC executor for PC -> Next requests (protocol section 3).
+ * Behavioural reference: pc/src/NextTransfer.Simulator/SimulatedNext.cs.
+ * Every request is fully received, executed (SD I/O), then answered - never overlapping.
+ */
+#include <string.h>
+#include <errno.h>
+#include <arch/zxn/esxdos.h>
+#include "nxft.h"
+
+#define MAX_HANDLES 4
+#define H_FREE  0
+#define H_READ  1
+#define H_WRITE 2
+
+struct handle {
+    uint8_t mode;
+    uint8_t esx;
+    char path[256];
+};
+
+static struct handle handles[MAX_HANDLES];
+static uint8_t last_seq;
+static uint8_t have_last;
+static uint16_t chunk_size = 2048;
+
+static const uint8_t *rp;     /* request payload read pointer */
+static const uint8_t *rend;   /* end of request payload */
+static uint8_t bad;           /* request payload was short */
+
+static char path_a[256];
+static char path_b[256];
+
+static const uint32_t crc32_nibble[16] = {
+    0x00000000UL, 0x1DB71064UL, 0x3B6E20C8UL, 0x26D930ACUL, 0x76DC4190UL, 0x6B6B51F4UL, 0x4DB26158UL, 0x5005713CUL,
+    0xEDB88320UL, 0xF00F9344UL, 0xD6D6A3E8UL, 0xCB61B38CUL, 0x9B64C2B0UL, 0x86D3D2D4UL, 0xA00AE278UL, 0xBDBDF21CUL
+};
+
+uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n)
+{
+    while (n--) {
+        crc ^= *p++;
+        crc = (crc >> 4) ^ crc32_nibble[(uint8_t)crc & 15];
+        crc = (crc >> 4) ^ crc32_nibble[(uint8_t)crc & 15];
+    }
+    return crc;
+}
+
+/* ---- request payload readers ---- */
+
+static uint8_t get_u8(void)
+{
+    if (rp + 1 > rend) {
+        bad = 1;
+        return 0;
+    }
+    return *rp++;
+}
+
+static uint16_t get_u16(void)
+{
+    uint16_t v;
+    if (rp + 2 > rend) {
+        bad = 1;
+        return 0;
+    }
+    v = *(const uint16_t *)rp;
+    rp += 2;
+    return v;
+}
+
+static uint32_t get_u32(void)
+{
+    uint32_t v;
+    if (rp + 4 > rend) {
+        bad = 1;
+        return 0;
+    }
+    v = *(const uint32_t *)rp;
+    rp += 4;
+    return v;
+}
+
+static void get_str(char *dst)
+{
+    uint8_t n = get_u8();
+    if (rp + n > rend) {
+        bad = 1;
+        n = 0;
+    }
+    memcpy(dst, rp, n);
+    dst[n] = 0;
+    rp += n;
+}
+
+/* ---- reply helpers ---- */
+
+static uint16_t reply_error(uint8_t code, const char *msg)
+{
+    uint8_t *p = TX_PAYLOAD;
+    uint8_t n = (uint8_t)strlen(msg);
+    p[0] = code;
+    p[1] = n;
+    memcpy(p + 2, msg, n);
+    scr_error(msg);
+    return 2 + n;
+}
+
+static struct handle *find_handle(uint8_t h, uint8_t mode)
+{
+    if (h == 0 || h > MAX_HANDLES || handles[h - 1].mode != mode)
+        return 0;
+    return &handles[h - 1];
+}
+
+static uint8_t path_in_use(const char *path)
+{
+    uint8_t i;
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i].mode != H_FREE && strcmp(handles[i].path, path) == 0)
+            return 1;
+    return 0;
+}
+
+static uint8_t alloc_handle(void)
+{
+    uint8_t i;
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i].mode == H_FREE)
+            return i + 1;
+    return 0;
+}
+
+static void close_handle(struct handle *h, uint8_t abort)
+{
+    esx_f_close(h->esx);
+    if (abort && h->mode == H_WRITE)
+        esx_f_unlink(h->path);
+    h->mode = H_FREE;
+}
+
+void rpc_reset(void)
+{
+    uint8_t i;
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i].mode != H_FREE)
+            close_handle(&handles[i], 1);
+    fs_list_reset();
+    have_last = 0;
+}
+
+static void core_version(char *dst)
+{
+    uint8_t v = reg_read(0x01), sub = reg_read(0x0E);
+    dst = fmt_u32(dst, v >> 4);
+    *dst++ = '.';
+    *dst++ = '0' + ((v & 15) / 10);
+    *dst++ = '0' + ((v & 15) % 10);
+    *dst++ = '.';
+    *dst++ = '0' + (sub / 10);
+    *dst++ = '0' + (sub % 10);
+    *dst = 0;
+}
+
+static void show(const char *what, const char *path)
+{
+    char line[40];
+    char *p = str_cpy(line, what);
+    uint8_t room = (uint8_t)(32 - (p - line));
+    uint16_t n = strlen(path);
+    if (n > room)
+        path += n - room;   /* keep the tail of long paths */
+    str_cpy(p, path);
+    scr_event(line);
+}
+
+/* ---- dispatcher ---- */
+
+uint8_t rpc_dispatch(void)
+{
+    uint8_t type = RX_TYPE, seq = RX_SEQ;
+    uint8_t rtype = type | MT_RESPONSE;
+    uint8_t result = RPC_CONTINUE;
+    uint8_t err = 0;
+    const char *msg = "";
+    uint16_t len = 0;
+    uint8_t *out = TX_PAYLOAD;
+    struct handle *h;
+    uint8_t i, mode;
+    uint16_t n, want;
+    uint32_t v;
+
+    ++stats.requests;
+
+    if (type != MT_HELLO && have_last && seq == last_seq) {
+        proto_resend();
+        return RPC_CONTINUE;
+    }
+
+    rp = RX_PAYLOAD;
+    rend = RX_PAYLOAD + RX_LEN;
+    bad = 0;
+    errno = 0;
+
+    switch (type) {
+    case MT_HELLO:
+        rpc_reset();
+        get_u8();                         /* PC protocol version; ours is reported back */
+        want = get_u16();
+        chunk_size = want > MAX_CHUNK ? MAX_CHUNK : (want < 256 ? 256 : want);
+        out[0] = PROTO_VERSION;
+        *(uint16_t *)&out[1] = chunk_size;
+        *(uint16_t *)&out[3] = MAX_PAYLOAD;
+        n = (uint16_t)strlen(NXFT_APP_VERSION);
+        out[5] = (uint8_t)n;
+        memcpy(&out[6], NXFT_APP_VERSION, n);
+        len = 6 + n;
+        core_version(path_a);
+        n = (uint16_t)strlen(path_a);
+        out[len++] = (uint8_t)n;
+        memcpy(&out[len], path_a, n);
+        len += n;
+        out[len++] = reg_read(0x00);      /* machine id */
+        scr_event("PC connected (HELLO)");
+        break;
+
+    case MT_PING:
+        break;
+
+    case MT_DRIVES:
+        len = fs_drives(out);
+        break;
+
+    case MT_LIST:
+        n = get_u16();
+        get_str(path_a);
+        if (!bad) {
+            show("List ", path_a);
+            err = fs_list(path_a, n, out, &len);
+        }
+        break;
+
+    case MT_STAT:
+        get_str(path_a);
+        if (!bad)
+            err = fs_stat(path_a, out, &len);
+        break;
+
+    case MT_MKDIR:
+        get_str(path_a);
+        if (!bad) {
+            show("Mkdir ", path_a);
+            if (esx_f_mkdir(path_a) == 0xFF)
+                err = fs_error();
+            fs_list_reset();
+        }
+        break;
+
+    case MT_DELETE:
+    case MT_RMDIR:
+        get_str(path_a);
+        if (bad)
+            break;
+        if (path_in_use(path_a)) {
+            err = E_BUSY;
+            msg = "File is open";
+            break;
+        }
+        show(type == MT_DELETE ? "Delete " : "Rmdir ", path_a);
+        if ((type == MT_DELETE ? esx_f_unlink(path_a) : esx_f_rmdir(path_a)) == 0xFF)
+            err = fs_error();
+        fs_list_reset();
+        break;
+
+    case MT_RENAME:
+        get_str(path_a);
+        get_str(path_b);
+        if (bad)
+            break;
+        show("Rename ", path_b);
+        if (esx_f_rename(path_a, path_b) == 0xFF)
+            err = fs_error();
+        fs_list_reset();
+        break;
+
+    case MT_OPENREAD:
+    case MT_OPENWRITE:
+        if (type == MT_OPENWRITE) {
+            get_u32();                    /* size: informational */
+            get_u16();                    /* FAT date/time: not settable through the esx API */
+            get_u16();
+        }
+        get_str(path_a);
+        if (bad)
+            break;
+        i = alloc_handle();
+        if (!i) {
+            err = E_BUSY;
+            msg = "Too many open files";
+            break;
+        }
+        if (path_in_use(path_a)) {
+            err = E_BUSY;
+            msg = "File is open";
+            break;
+        }
+        mode = (type == MT_OPENREAD) ? (ESX_MODE_R | ESX_MODE_OPEN_EXIST) : (ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
+        h = &handles[i - 1];
+        h->esx = esx_f_open(path_a, mode);
+        if (h->esx == 0xFF) {
+            err = fs_error();
+            break;
+        }
+        h->mode = (type == MT_OPENREAD) ? H_READ : H_WRITE;
+        strcpy(h->path, path_a);
+        out[0] = i;
+        len = 1;
+        if (type == MT_OPENREAD) {
+            static struct esx_stat st;
+            esx_f_fstat(h->esx, &st);
+            *(uint32_t *)&out[1] = st.size;
+            len = 5;
+            show("Send ", path_a);
+        } else {
+            show("Receive ", path_a);
+        }
+        fs_list_reset();
+        break;
+
+    case MT_READ:
+        i = get_u8();
+        want = get_u16();
+        if (bad)
+            break;
+        h = find_handle(i, H_READ);
+        if (!h) {
+            err = E_BADHANDLE;
+            break;
+        }
+        if (want > MAX_CHUNK)
+            want = MAX_CHUNK;
+        len = esx_f_read(h->esx, out, want);
+        if (errno) {
+            len = 0;
+            err = fs_error();
+        }
+        break;
+
+    case MT_WRITE:
+        i = get_u8();
+        if (bad)
+            break;
+        h = find_handle(i, H_WRITE);
+        if (!h) {
+            err = E_BADHANDLE;
+            break;
+        }
+        want = (uint16_t)(rend - rp);
+        n = esx_f_write(h->esx, (void *)rp, want);
+        if (errno || n != want) {
+            err = errno ? fs_error() : E_DISKFULL;
+            break;
+        }
+        *(uint16_t *)out = n;
+        len = 2;
+        break;
+
+    case MT_CLOSE:
+        i = get_u8();
+        mode = get_u8();
+        if (bad)
+            break;
+        h = find_handle(i, H_READ);
+        if (!h)
+            h = find_handle(i, H_WRITE);
+        if (!h) {
+            err = E_BADHANDLE;
+            break;
+        }
+        close_handle(h, mode == 1);
+        fs_list_reset();
+        break;
+
+    case MT_CRC32:
+        get_str(path_a);
+        if (bad)
+            break;
+        i = esx_f_open(path_a, ESX_MODE_R | ESX_MODE_OPEN_EXIST);
+        if (i == 0xFF) {
+            err = fs_error();
+            break;
+        }
+        show("CRC32 ", path_a);
+        v = 0xFFFFFFFFUL;
+        while ((n = esx_f_read(i, out, MAX_CHUNK)) != 0 && !errno)
+            v = crc32_update(v, out, n);
+        esx_f_close(i);
+        if (errno) {
+            err = fs_error();
+            break;
+        }
+        *(uint32_t *)out = v ^ 0xFFFFFFFFUL;
+        len = 4;
+        break;
+
+    case MT_ECHO:
+        len = RX_LEN;
+        memcpy(out, RX_PAYLOAD, len);
+        break;
+
+    case MT_STATUS: {
+        char line[40];
+        char *p;
+        get_u16();                        /* job id */
+        n = get_u16();                    /* files done */
+        want = get_u16();                 /* files total */
+        get_u32();
+        get_u32();
+        get_str(path_a);
+        if (bad)
+            break;
+        p = str_cpy(line, "Job ");
+        p = fmt_u32(p, n);
+        *p++ = '/';
+        p = fmt_u32(p, want);
+        *p++ = ' ';
+        *p = 0;
+        show(line, path_a);
+        break;
+    }
+
+    case MT_BYE:
+        result = RPC_BYE;
+        scr_event("PC said goodbye");
+        break;
+
+    case MT_SETBAUD:
+        err = E_UNSUPPORTED;
+        msg = "Baud change not implemented yet";
+        break;
+
+    default:
+        err = E_UNSUPPORTED;
+        msg = "Unknown request";
+        break;
+    }
+
+    if (bad && !err) {
+        err = E_BADFRAME;
+        msg = "Malformed request";
+    }
+    if (err) {
+        if (!*msg) {
+            switch (err) {
+            case E_NOTFOUND: msg = "Not found"; break;
+            case E_EXISTS: msg = "Already exists"; break;
+            case E_ACCESS: msg = "Access denied"; break;
+            case E_DISKFULL: msg = "Disk full"; break;
+            case E_BADPATH: msg = "Bad path"; break;
+            case E_BADHANDLE: msg = "Bad handle"; break;
+            case E_NOTEMPTY: msg = "Directory not empty"; break;
+            case E_BUSY: msg = "Busy"; break;
+            default: msg = "I/O error"; break;
+            }
+        }
+        len = reply_error(err, msg);
+        rtype = MT_ERROR;
+    }
+
+    proto_send(rtype, seq, len);
+    last_seq = seq;
+    have_last = 1;
+    return result;
+}

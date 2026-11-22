@@ -1,0 +1,277 @@
+/*
+ * NXFT - ESP8266 AT command layer: probe, discovery (UDP), TCP connect, transparent mode.
+ * Protocol sections 1.1 and 1.2. The UART runs at 115200 in phase 4.
+ */
+#include <string.h>
+#include "nxft.h"
+
+#define R_TIMEOUT 0
+#define R_OK      1
+#define R_ERROR   2
+#define R_PROMPT  3
+
+char esp_version[33];
+uint8_t esp_ip[4];
+
+static char line[96];
+static uint8_t ipd_buf[300];
+static uint16_t ipd_len;
+
+static const char *cap_prefix;   /* capture the first line starting with this ("" = any non-echo line) */
+static char *cap_dst;
+static uint8_t cap_max;
+static const char *cap_skip;     /* the command echo, never captured */
+
+static void wait_frames(uint16_t n)
+{
+    uint16_t start = FRAMES;
+    while ((uint16_t)(FRAMES - start) < n) {
+    }
+}
+
+static int16_t getc_timeout(uint16_t start, uint16_t timeout)
+{
+    int16_t c;
+    while ((c = uart_getc()) < 0)
+        if ((uint16_t)(FRAMES - start) > timeout)
+            return -1;
+    return c;
+}
+
+/* "+IPD,<n>:" has been read; the payload follows as raw bytes. */
+static void read_ipd(void)
+{
+    uint16_t start = FRAMES, n = 0, take;
+    int16_t c;
+    static uint8_t junk[16];
+
+    while ((c = getc_timeout(start, 25)) >= '0' && c <= '9')
+        n = n * 10 + (uint16_t)(c - '0');
+    if (c != ':')
+        return;
+    take = n > sizeof ipd_buf ? sizeof ipd_buf : n;
+    uart_gap = 25;
+    ipd_len = uart_read(ipd_buf, take);
+    for (n -= take; n; n -= take) {
+        take = n > sizeof junk ? sizeof junk : n;
+        if (uart_read(junk, take) != take)
+            break;
+    }
+}
+
+/* Reads one non-empty line (CR stripped). A '>' at the start of a line is returned as ">" at once. */
+static uint8_t read_line(uint16_t timeout)
+{
+    uint16_t start = FRAMES;
+    uint8_t n = 0;
+    int16_t c;
+
+    for (;;) {
+        c = getc_timeout(start, timeout);
+        if (c < 0) {
+            line[n] = 0;
+            return 0;
+        }
+        if (c == '\r')
+            continue;
+        if (c == '\n') {
+            if (n == 0)
+                continue;
+            line[n] = 0;
+            scr_line(20, line);   /* ESP trace */
+            return 1;
+        }
+        if (n == 0 && c == '>') {
+            line[0] = '>';
+            line[1] = 0;
+            return 1;
+        }
+        if (n < sizeof line - 1)
+            line[n++] = (char)c;
+        if (n == 5 && memcmp(line, "+IPD,", 5) == 0) {
+            read_ipd();
+            n = 0;
+        }
+    }
+}
+
+static uint8_t esp_wait(uint8_t want_prompt, uint16_t timeout)
+{
+    uint8_t n;
+    while (read_line(timeout)) {
+        if (strcmp(line, "OK") == 0 || strcmp(line, "SEND OK") == 0 || strcmp(line, "ALREADY CONNECTED") == 0) {
+            if (!want_prompt)
+                return R_OK;
+            continue;
+        }
+        if (line[0] == '>' && line[1] == 0) {
+            if (want_prompt)
+                return R_PROMPT;
+            continue;
+        }
+        if (strcmp(line, "ERROR") == 0 || strcmp(line, "FAIL") == 0 || strcmp(line, "SEND FAIL") == 0)
+            return R_ERROR;
+        if (cap_dst && (!cap_skip || strcmp(line, cap_skip) != 0)
+            && strncmp(line, cap_prefix, strlen(cap_prefix)) == 0) {
+            n = (uint8_t)strlen(line);
+            if (n > cap_max)
+                n = cap_max;
+            memcpy(cap_dst, line, n);
+            cap_dst[n] = 0;
+            cap_dst = 0;   /* first match only */
+        }
+    }
+    return R_TIMEOUT;
+}
+
+static void send_str(const char *s)
+{
+    uart_write(s, (uint16_t)strlen(s));
+}
+
+static uint8_t esp_cmd_ex(const char *cmd, uint16_t timeout, uint8_t want_prompt)
+{
+    uart_flush();
+    send_str(cmd);
+    send_str("\r\n");
+    return esp_wait(want_prompt, timeout);
+}
+
+static uint8_t esp_cmd(const char *cmd, uint16_t timeout)
+{
+    return esp_cmd_ex(cmd, timeout, 0);
+}
+
+static void capture(const char *prefix, char *dst, uint8_t max, const char *skip)
+{
+    cap_prefix = prefix;
+    cap_dst = dst;
+    cap_max = max;
+    cap_skip = skip;
+    *dst = 0;
+}
+
+static void leave_transparent(void)
+{
+    wait_frames(FPS + 5);   /* >= 1 s of silence */
+    send_str("+++");
+    wait_frames(FPS + 5);
+    uart_flush();
+}
+
+static uint8_t probe(void)
+{
+    uint8_t i;
+    for (i = 0; i < 3; ++i)
+        if (esp_cmd("AT", FPS / 2) == R_OK)
+            return 1;
+    return 0;
+}
+
+uint8_t esp_init(void)
+{
+    static char cifsr[48];
+    char *q;
+
+    uart_set_baud(115200);
+    uart_flush();
+
+    if (!probe()) {
+        /* Maybe left in transparent mode by an earlier session. */
+        leave_transparent();
+        if (!probe()) {
+            /* Hardware reset of the ESP: nextreg 0x02 bit 7 asserts reset on the module. */
+            scr_event("Resetting ESP...");
+            reg_write(0x02, 0x80);
+            wait_frames(10);
+            reg_write(0x02, 0x00);
+            wait_frames(3 * FPS);
+            if (!probe())
+                return 0;
+        }
+    }
+
+    esp_cmd("ATE0", FPS);
+    esp_cmd("AT+CIPCLOSE", FPS);      /* ignore: there may be no connection */
+    esp_cmd("AT+CIPMODE=0", FPS);
+
+    capture("", esp_version, sizeof esp_version - 1, "AT+GMR");
+    esp_cmd("AT+GMR", FPS);
+    cap_dst = 0;
+
+    memset(esp_ip, 0, 4);
+    capture("+CIFSR:STAIP", cifsr, sizeof cifsr - 1, 0);
+    if (esp_cmd("AT+CIFSR", 2 * FPS) != R_OK || !*cifsr) {
+        capture("+CIPSTA", cifsr, sizeof cifsr - 1, 0);   /* fallback, e.g. +CIPSTA:ip:"a.b.c.d" */
+        esp_cmd("AT+CIPSTA?", 2 * FPS);
+    }
+    cap_dst = 0;
+    q = strchr(cifsr, '"');
+    if (q)
+        parse_ip(q + 1, esp_ip);
+    return 1;
+}
+
+uint8_t esp_discover(uint8_t *pc_ip, uint16_t *pc_port, char *host)
+{
+    static const uint8_t query[6] = { 'N', 'X', 'F', 'T', '?', PROTO_VERSION };
+    uint8_t attempt, n, found = 0;
+    uint16_t start;
+
+    esp_cmd("AT+CIPMUX=0", FPS);
+    if (esp_cmd("AT+CIPSTART=\"UDP\",\"255.255.255.255\",2351,2351,2", 3 * FPS) != R_OK)
+        return 0;
+
+    for (attempt = 0; attempt < 3 && !found; ++attempt) {
+        ipd_len = 0;
+        if (esp_cmd_ex("AT+CIPSEND=6", FPS, 1) != R_PROMPT)
+            continue;
+        uart_write(query, sizeof query);
+        esp_wait(0, FPS);                       /* SEND OK */
+        start = FRAMES;
+        while (!ipd_len && (uint16_t)(FRAMES - start) < FPS)
+            read_line(FPS / 5);                 /* +IPD is picked up inside read_line */
+        if (ipd_len >= 13 && memcmp(ipd_buf, "NXFT!", 5) == 0) {
+            memcpy(pc_ip, &ipd_buf[6], 4);
+            *pc_port = *(uint16_t *)&ipd_buf[10];
+            n = ipd_buf[12];
+            if (13 + n > ipd_len)
+                n = (uint8_t)(ipd_len - 13);
+            if (n > 24)
+                n = 24;
+            memcpy(host, &ipd_buf[13], n);
+            host[n] = 0;
+            found = 1;
+        }
+    }
+
+    esp_cmd("AT+CIPCLOSE", FPS);
+    return found;
+}
+
+uint8_t esp_connect(const uint8_t *ip, uint16_t port)
+{
+    char cmd[48];
+    char *p;
+
+    p = str_cpy(cmd, "AT+CIPSTART=\"TCP\",\"");
+    p = fmt_ip(p, ip);
+    p = str_cpy(p, "\",");
+    fmt_u32(p, port);
+
+    esp_cmd("AT+CIPMUX=0", FPS);
+    if (esp_cmd(cmd, 10 * FPS) != R_OK)
+        return 0;
+    if (esp_cmd("AT+CIPMODE=1", FPS) != R_OK)
+        return 0;
+    if (esp_cmd_ex("AT+CIPSEND", 2 * FPS, 1) != R_PROMPT)
+        return 0;
+    return 1;   /* transparent: raw bytes from here on */
+}
+
+void esp_disconnect(void)
+{
+    leave_transparent();
+    esp_cmd("AT+CIPCLOSE", FPS);
+    esp_cmd("AT+CIPMODE=0", FPS);
+}
