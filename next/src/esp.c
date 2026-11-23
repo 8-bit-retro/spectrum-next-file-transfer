@@ -330,7 +330,7 @@ uint8_t esp_connect(const uint8_t *ip, uint16_t port)
     return 1;   /* transparent: raw bytes from here on */
 }
 
-void esp_disconnect(void)
+uint8_t esp_disconnect(void)
 {
     char cmd[40];
 
@@ -339,9 +339,16 @@ void esp_disconnect(void)
         at_uart(cmd, uart_baud_round(115200));
         esp_cmd(cmd, FPS);
         esp_baud = uart_set_baud(115200);
-        probe();
     }
     link_baud = 115200;
+    if (!probe())
+        return 0;   /* still in transparent mode or at another rate: only esp_init (hard reset) recovers it */
     esp_cmd("AT+CIPCLOSE", FPS);
     esp_cmd("AT+CIPMODE=0", FPS);
+    return 1;
+}
+
+uint8_t esp_alive(void)
+{
+    return probe();
 }

@@ -48,7 +48,9 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
   `type, seq, len, payload` (SOF excluded).
 * `len` ≤ **4352** (`MaxPayload`). Receivers resynchronise by hunting for `0xA5`, rejecting frames whose
   `len` exceeds `MaxPayload` or whose CRC fails.
-* The data chunk size (`ChunkSize`) is negotiated in `HELLO`; default 2048, max 4096.
+* The data chunk size (`ChunkSize`) is negotiated in `HELLO`; default 2048, max 4096. The accepted value is a
+  **ceiling**: the PC may use any smaller size for a `READ` length or `WRITE` payload, and change it between
+  requests (from PC app 6d it proposes 4096 and applies its own setting below the Next's answer).
 
 ### 2.1 Roles and sequencing
 
@@ -90,7 +92,7 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 | 0x08 | RMDIR | path str | — (fails `NotEmpty` unless empty) |
 | 0x09 | RENAME | from str, to str | — (same drive only) |
 | 0x0A | OPEN_READ | path str | handle u8, size u32 |
-| 0x0B | READ | handle u8, length u16 | data (shorter than `length` only at EOF) |
+| 0x0B | READ | handle u8, length u16, [delay u8] | data (shorter than `length` only at EOF) |
 | 0x0C | OPEN_WRITE | size u32, fdate u16, ftime u16, path str | handle u8 |
 | 0x0D | WRITE | handle u8, data | written u16 |
 | 0x0E | CLOSE | handle u8, mode u8 (0 commit, 1 abort) | — (abort on a write handle deletes the file) |
@@ -112,6 +114,9 @@ starts (includes `sd`, the esxDOS read/write calls of READ/WRITE); `tx` = reply 
 
 `entry` = attr u8, size u32, fdate u16, ftime u16, name str.
 Drive `flags`: 0x01 read-only, 0x02 removable, 0x04 RAM drive.
+`READ` `delay` (optional, 6d): milliseconds the Next waits before sending the reply; absent = 0. A safety knob for
+the ESP passthrough stall described in architecture.md; NXFT before 0.9.2 ignores it.
+
 `LIST` packs as many entries as fit in `MaxPayload`; `more` = 1 if the PC must request again with
 `offset += n`. Entries `.` and `..` are never sent.
 

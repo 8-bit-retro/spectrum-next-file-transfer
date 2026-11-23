@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-23 (`NXFT.NEX 0.8`; hardware checkpoint 2a passed at 2 Mbaud; 6d next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-23 (`NXFT.NEX 0.9.3`; phase 6 closed after checkpoint 2b; phase 7 next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-23 (`NXFT.NEX 0.8`; hardware checkpoint 2a passed at 2 Mba
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d next |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; **closed** (8 KiB chunks deferred) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -287,6 +287,46 @@ The wire is no longer the limit (4106 B = 20.5 ms at 2 Mbaud). Per 4 KiB request
 replies). **Next: 6d** — larger chunks (> 4096 needs `MaxPayload` / buffer changes on both sides; the Next's RX buffer
 is in the work page, `tx_frame` now ends at 0x5306), skip the request-window render during READ too, and a "re-probe"
 button.
+
+**6d — done (2026-11-23), `NXFT.NEX 0.9.3`; phase 6 closed at the user's decision.** PC 66/66 tests, `next/build.ps1`
+clean, `__code_l_xcc_size` 0, BSS end 0xF6A9 (≈ 2.2 KB stack).
+- **PC:** HELLO proposes 4096 and the Next's answer is a ceiling (`NextConnection.MaxChunk`); `SetChunkSize` applies the
+  setting live. **Default chunk 4096** (`AppSettings`). Extra chunk choices (1536…3584) for measurement. Re-probe button
+  (`ConnectionService.ReprobeAsync`, disabled while a Next job runs). PERF `DATA` line. Log pane mirrored to
+  `%APPDATA%\NXFT\app.log` (the pane cannot be copied from). Settings **Read delay (ms)** (default 0) → READ's optional
+  `delay` byte (protocol.md §3).
+- **Next:** `tx_delay` before a READ reply (from the delay byte, default 0). **Recovery fix:** `esp_disconnect` returns
+  whether the ESP answers AT afterwards; if not (still transparent / other rate), the state machine goes to `S_ESP`, which
+  hard-resets the ESP (before: endless "Connecting…" while the ESP kept redialling the PC). Also after a failed
+  `esp_connect` (`esp_alive`). **Diagnostics:** the 10 s link-lost message shows `junk` (stray bytes) / `bad` (bad frames)
+  since the last good frame and the raw UART status (port 0x133B).
+- Rendering: as 0.8 — held (`hot`) only after ECHO / SET_BAUD / while writing; request-window `ui_poll` every ≥ 1/2 s
+  while a file is open. **0.9–0.9.2 held it during READs too; that was a mistake, see below.**
+
+**Checkpoint 2b (2026-11-23, real Next, 2 Mbaud, 1 MiB random file `fd3567e8…`):**
+
+| Next→PC | chunk 4096 | chunk 2048 |
+|---|---|---|
+| redraw between READs (0.8, 0.9.3) | pass 3/3, **52.2 KB/s** (0.8; 0.9.3 run: 35.0 KB/s, see below) | **stall** 1/1 |
+| no pause (0.9, 0.9.1) | **stall** 1/1 at 55 % | **stall** 3/3 at 50–60 % |
+| fixed delay (0.9.2): 20 / 10 / 5 ms | pass: 36.8 / 42.0 / 44.6 KB/s | — |
+
+PC→Next chunk 2048 (0.9): 28.6 KB/s, 0 errors (4096 at 2a: 38.5 KB/s). RTT ≈ 33 ms + 16 ms/KiB.
+- **The stall is the ESP (AT 1.2.0.0):** link-lost shows `junk 0 bad 0` — the Next receives nothing at all — while the ESP's
+  TCP side stays up and redials the PC every ~9 s (passthrough auto-reconnect, no discovery logged). It happens when READ
+  requests/replies follow each other too closely; never seen PC→Next.
+- **0.8's ≈ 18 ms of drawing per READ was free:** it runs after the reply, overlapping the PC's ≈ 27 ms turnaround. Removing
+  it (0.9's plan) gained nothing and exposed the stall; a fixed delay instead sits in series and is slower.
+- **Unexplained:** the 0.9.3 4096 run took 29.3 s (gap 57 ms, ui 39 ms per request; ~7 s outside requests on the PC) vs
+  0.8's 19.6 s. Nothing in the 0.8 → 0.9.3 READ path explains it; suspected PC-side variance (e.g. Defender scanning the
+  overwritten file). Re-measure when next on hardware.
+- Not run: PC→Next at 4096 on 0.9.3; chunks 2920 / 3072.
+
+**Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
+and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better
+and minimise losses". Needs: RX frame in its own 8K page (8199 B > the work page's room beside 3.8 KB of path buffers),
+`MaxPayload` / `MaxChunkSize` raised on both sides, `tx_frame` (ULA area, ends 0x5306) also too small for 8 KiB READ
+replies. Other options considered and not taken: newer ESP AT firmware; ESP normal mode (`AT+CIPSEND=<len>`).
 
 ## Environment notes
 

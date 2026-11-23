@@ -24,6 +24,12 @@ public sealed class NextConnection : IAsyncDisposable
     public HelloResponse Info { get; }
     public IPEndPoint RemoteEndPoint { get; }
     public NextFileSystem FileSystem { get; }
+
+    /// <summary>The chunk size the Next accepted in HELLO: a ceiling, below which the PC may use any size (protocol §3).</summary>
+    public int MaxChunk => Math.Clamp((int)Info.ChunkSize, 256, ProtocolConstants.MaxChunkSize);
+
+    /// <summary>Sets the data chunk size for subsequent READ/WRITE requests, capped at <see cref="MaxChunk"/>; returns the size used.</summary>
+    public int SetChunkSize(int chunkSize) => Link.ChunkSize = Math.Clamp(chunkSize, 256, MaxChunk);
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
@@ -40,20 +46,25 @@ public sealed class NextConnection : IAsyncDisposable
 
     private long _lastStatusAt;
 
+    /// <summary>
+    /// HELLO: proposes the largest chunk so the Next's answer is its ceiling, then uses <paramref name="chunkSize"/> below it, which
+    /// <see cref="SetChunkSize"/> can change later without reconnecting.
+    /// </summary>
     public static async Task<NextConnection> HandshakeAsync(TcpClient client, int chunkSize, CancellationToken ct)
     {
         client.NoDelay = true;
         var link = new NextLink(client.GetStream()) { ChunkSize = ProtocolConstants.DefaultChunkSize };
         try
         {
-            var reply = await link.RequestAsync(MessageType.Hello, Messages.EncodeHello(new HelloRequest(ProtocolConstants.Version, (ushort)chunkSize)), ct);
+            var reply = await link.RequestAsync(MessageType.Hello, Messages.EncodeHello(new HelloRequest(ProtocolConstants.Version, (ushort)ProtocolConstants.MaxChunkSize)), ct);
             var info = Messages.DecodeHelloResponse(reply.Payload.Span);
             if (info.Version != ProtocolConstants.Version)
                 throw new ProtocolException(ErrorCode.Unsupported, $"Next speaks protocol v{info.Version}; this app speaks v{ProtocolConstants.Version}.");
-            link.ChunkSize = Math.Clamp((int)info.ChunkSize, 256, ProtocolConstants.MaxChunkSize);
             if (info.SupportsBaud)
                 link.Baud = (int)info.CurrentBaud;
-            return new NextConnection(client, link, info);
+            var connection = new NextConnection(client, link, info);
+            connection.SetChunkSize(chunkSize);
+            return connection;
         }
         catch
         {
@@ -185,6 +196,9 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
     /// <summary>Highest UART rate the ladder may climb to; 0 or less disables negotiation (stays at the Next's start-up rate).</summary>
     public int MaxBaud { get; set; } = ProtocolConstants.BaudLadder[^1];
 
+    /// <summary>READ reply delay (ms) applied to each new link; null = the Next's default.</summary>
+    public byte? ReadReplyDelay { get; set; }
+
     /// <summary>Applied to each new link after the handshake (tests shorten the baud settle and revert delays here).</summary>
     public Action<NextLink>? ConfigureLink { get; set; }
     public int TcpPort { get; private set; } = tcpPort;
@@ -239,6 +253,7 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                     timeout.CancelAfter(TimeSpan.FromSeconds(15));
                     var connection = await NextConnection.HandshakeAsync(client, ChunkSize, timeout.Token);
+                    connection.Link.ReadReplyDelay = ReadReplyDelay;
                     ConfigureLink?.Invoke(connection.Link);
                     await ReplaceCurrentAsync(connection);
                     connection.Link.Faulted += (_, ex) => _ = DropAsync(connection, ex.Message);

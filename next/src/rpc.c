@@ -163,6 +163,15 @@ uint8_t rpc_writing(void)
     return 0;
 }
 
+uint8_t rpc_transferring(void)
+{
+    uint8_t i;
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i].mode != H_FREE)
+            return 1;
+    return 0;
+}
+
 static void core_version(char *dst)
 {
     uint8_t v = reg_read(0x01), sub = reg_read(0x0E);
@@ -376,6 +385,8 @@ uint8_t rpc_dispatch(void)
         want = get_u16();
         if (bad)
             break;
+        mode = rp < rend ? *rp : READ_DELAY_MS_DEFAULT;   /* optional reply delay in ms (6d) */
+        tx_delay = (uint32_t)mode * prof_lpf / (1000 / FPS);
         h = find_handle(i, H_READ);
         if (!h) {
             err = E_BADHANDLE;

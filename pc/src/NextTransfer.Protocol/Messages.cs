@@ -214,7 +214,15 @@ public static class Messages
     }
 
     // --- READ ---
-    public static byte[] EncodeRead(byte handle, ushort length) => new PayloadWriter().U8(handle).U16(length).ToArray();
+    /// <param name="replyDelayMs">Optional trailing byte (6d): the Next waits this long before sending the reply; null omits it
+    /// (the Next then uses its default, 0). Works around ESP passthrough wedging when replies follow requests too closely.</param>
+    public static byte[] EncodeRead(byte handle, ushort length, byte? replyDelayMs = null)
+    {
+        var w = new PayloadWriter().U8(handle).U16(length);
+        if (replyDelayMs is { } d)
+            w.U8(d);
+        return w.ToArray();
+    }
 
     public static (byte Handle, ushort Length) DecodeRead(ReadOnlySpan<byte> p)
     {

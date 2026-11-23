@@ -221,4 +221,12 @@ public class MessageTests
         Assert.Equal(withBaud, decoded);
         Assert.True(decoded.SupportsBaud);
     }
+
+    [Fact]
+    public void Read_ReplyDelayIsAnOptionalTrailingByte()
+    {
+        Assert.Equal(new byte[] { 3, 0x00, 0x10 }, Messages.EncodeRead(3, 4096));
+        Assert.Equal(new byte[] { 3, 0x00, 0x10, 20 }, Messages.EncodeRead(3, 4096, 20));
+        Assert.Equal(((byte)3, (ushort)4096), Messages.DecodeRead(Messages.EncodeRead(3, 4096, 20)));
+    }
 }

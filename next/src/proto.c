@@ -9,6 +9,8 @@
 /* rx_frame lives at RX_FRAME in the work page (slot 3), tx_frame at TX_FRAME in bank 5. */
 
 static uint16_t tx_wire_len;
+uint16_t rx_junk, rx_bad;
+uint32_t tx_delay;   /* since the last good frame: tells silence from garbage (wrong rate) at a link loss */
 static uint32_t t_sof, t_rx, t_txend;   /* prof timestamps; 0 = not set */
 
 /* Waits for a frame. RX_NONE: nothing arrived; RX_BAD: corrupt or truncated frame. */
@@ -30,27 +32,34 @@ uint8_t proto_poll(void)
             return RX_NONE;
         if (c == SOF)
             break;
+        if (rx_junk != 0xFFFF)
+            ++rx_junk;
     }
     t_sof = t_txend ? prof_add(&prof.gap, t_txend) : now_ticks();
     t_txend = 0;
 
     uart_gap = 25;    /* 0.5 s between bytes inside a frame */
     if (uart_read(rx_frame, 4) != 4)
-        return RX_BAD;
+        goto bad;
     len = RX_LEN;
     if (len > MAX_PAYLOAD)
-        return RX_BAD;
+        goto bad;
     if (uart_read(RX_PAYLOAD, len + 2) != len + 2)
-        return RX_BAD;
+        goto bad;
 
     crc = crc16(0xFFFF, rx_frame, 4 + len);
     if (crc != *(uint16_t *)&rx_frame[4 + len])
-        return RX_BAD;
+        goto bad;
 
     stats.bytes_in += 7 + len;
     t_rx = prof_add(&prof.rx, t_sof);
     ++prof.requests;
+    rx_junk = rx_bad = 0;
     return RX_OK;
+bad:
+    if (rx_bad != 0xFFFF)
+        ++rx_bad;
+    return RX_BAD;
 }
 
 void proto_exclude(uint32_t from, uint32_t to)
@@ -64,6 +73,11 @@ static void send_timed(void)
 {
     uint32_t t0 = t_rx ? prof_add(&prof.work, t_rx) : now_ticks();
     t_rx = 0;
+    if (tx_delay) {               /* counted as tx time */
+        while (now_ticks() - t0 < tx_delay) {
+        }
+        tx_delay = 0;
+    }
     uart_write(tx_frame, tx_wire_len);
     stats.bytes_out += tx_wire_len;
     t_txend = prof_add(&prof.tx, t0);

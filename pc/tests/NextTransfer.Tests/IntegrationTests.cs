@@ -513,6 +513,32 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task ChunkSize_HelloIsACeiling_AndChangesLive()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { ChunkSize = 4096 });
+        Assert.Equal(4096, rig.Connection.MaxChunk);
+        Assert.Equal(2048, rig.Connection.Link.ChunkSize);   // the PC's setting, below the Next's ceiling
+        Assert.Equal(4096, rig.Connection.SetChunkSize(8000));
+        Assert.Equal(3072, rig.Connection.SetChunkSize(3072));
+
+        rig.Connection.Link.Profile.Reset();
+        await File.WriteAllBytesAsync(rig.PcPath("c.bin"), Rig.RandomBytes(10_000, 13));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("c.bin")], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.Equal(File.ReadAllBytes(rig.PcPath("c.bin")), File.ReadAllBytes(rig.SimPath("C:/c.bin")));
+        Assert.Equal(4, Assert.Single(rig.Connection.Link.Profile.Snapshot(), r => r.Type == MessageType.Write).Count);   // 3 x 3072 + 784
+    }
+
+    [Fact]
+    public async Task Reprobe_ClimbsBackFromALowerRate()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
+        Assert.Equal(BaudResult.Ok, await rig.Connection.Link.ChangeBaudAsync(230400));   // as if stepped down
+        Assert.Equal(921600, await rig.Connection.NegotiateBaudAsync(921600));
+        Assert.Equal(921600, rig.Sim.Baud);
+    }
+
+    [Fact]
     public async Task Profile_RecordsRequests_AndStatsAnswer()
     {
         await using var rig = await Rig.StartAsync();

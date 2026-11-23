@@ -31,13 +31,16 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     public int TcpPort => _server?.TcpPort ?? settings.TcpPort;
 
     /// <summary>Phase 6 timing report, one block per job involving the Next.</summary>
+    /// <summary>Everything shown in the log pane, also kept on disk (the pane cannot be copied from).</summary>
+    public static string AppLogPath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NXFT", "app.log");
+
     public static string PerfLogPath { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NXFT", "perf.log");
 
     public void Start()
     {
         Engine.JobStarting = OnJobStartingAsync;
         Engine.JobEnded = OnJobEndedAsync;
-        var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize, MaxBaud = settings.MaxBaud };
+        var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize, MaxBaud = settings.MaxBaud, ReadReplyDelay = (byte)settings.ReadReplyDelay };
         server.Connected += OnConnected;
         server.Disconnected += OnDisconnected;
         server.Log += (_, line) => AppendLog(line);
@@ -55,13 +58,39 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         }
     }
 
-    /// <summary>Takes effect from the next connection.</summary>
+    /// <summary>Chunk size and read reply delay apply at once (read per request); the baud cap from the next negotiation.</summary>
     public void ApplyLinkSettings()
     {
         if (_server is not null)
         {
             _server.ChunkSize = settings.ChunkSize;
             _server.MaxBaud = settings.MaxBaud;
+            _server.ReadReplyDelay = (byte)settings.ReadReplyDelay;
+        }
+        if (_server?.Current is { } c)
+        {
+            c.SetChunkSize(settings.ChunkSize);
+            c.Link.ReadReplyDelay = (byte)settings.ReadReplyDelay;
+        }
+    }
+
+    /// <summary>True while a job involving the Next runs; re-probing is refused then.</summary>
+    public bool IsBusy => _server?.Current is { JobRunning: true };
+
+    /// <summary>Climbs the baud ladder again from the current rate (e.g. after a step-down) up to the configured cap.</summary>
+    public async Task ReprobeAsync()
+    {
+        if (_server?.Current is not { } c || c.Link.IsFaulted || c.JobRunning)
+            return;
+        AppendLog("Re-probing link speed…");
+        try
+        {
+            var rate = await c.NegotiateBaudAsync(settings.MaxBaud, AppendLog);
+            AppendLog($"Link speed: {rate:N0} baud.");
+        }
+        catch (Exception ex) when (ex is LinkException or ProtocolException or ObjectDisposedException or OperationCanceledException)
+        {
+            AppendLog($"Re-probe failed: {ex.Message}");
         }
     }
 
@@ -147,7 +176,15 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
 
     private void AppendLog(string line) => dispatcher.BeginInvoke(() =>
     {
-        Log.Add($"{DateTime.Now:HH:mm:ss}  {line}");
+        var now = DateTime.Now;
+        Log.Add($"{now:HH:mm:ss}  {line}");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(AppLogPath)!);
+            File.AppendAllText(AppLogPath, $"{now:yyyy-MM-dd HH:mm:ss.fff}  {line}{Environment.NewLine}");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         while (Log.Count > MaxLogLines)
             Log.RemoveAt(0);
     });

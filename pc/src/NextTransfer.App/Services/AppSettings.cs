@@ -20,10 +20,14 @@ public sealed class AppSettings
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NXFT", "settings.json");
 
     public int TcpPort { get; set; } = ProtocolConstants.TcpPort;
-    public int ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
+    /// <summary>4096: smaller chunks raise the READ request rate, which wedges the ESP's passthrough at 2 Mbaud (checkpoint 2b).</summary>
+    public int ChunkSize { get; set; } = ProtocolConstants.MaxChunkSize;
 
     /// <summary>Highest Next↔ESP UART rate the app will negotiate (a rung of <see cref="ProtocolConstants.BaudLadder"/>).</summary>
     public int MaxBaud { get; set; } = ProtocolConstants.BaudLadder[^1];
+
+    /// <summary>Delay (ms) the Next waits before each READ reply; a safety knob, 0 by default (checkpoint 2b).</summary>
+    public int ReadReplyDelay { get; set; }
     public ThemeChoice Theme { get; set; } = ThemeChoice.System;
     public bool ShowHiddenFiles { get; set; }
     public string PcPath { get; set; } = string.Empty;
@@ -60,6 +64,7 @@ public sealed class AppSettings
         if (s.TcpPort is < 1 or > 65535)
             s.TcpPort = ProtocolConstants.TcpPort;
         s.ChunkSize = Math.Clamp(s.ChunkSize, 256, ProtocolConstants.MaxChunkSize);
+        s.ReadReplyDelay = Math.Clamp(s.ReadReplyDelay, 0, 255);
         s.MaxBaud = ProtocolConstants.BaudLadder.Where(r => r <= s.MaxBaud).DefaultIfEmpty(ProtocolConstants.BaudLadder[0]).Max();
         return s;
     }

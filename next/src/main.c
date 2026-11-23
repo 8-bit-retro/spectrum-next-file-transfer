@@ -14,6 +14,7 @@
 
 __sfr __banked __at 0x243B NR_SELECT;
 __sfr __banked __at 0x253B NR_DATA;
+__sfr __banked __at 0x133B UART_STAT;
 
 #define S_ESP      0
 #define S_DISCOVER 1
@@ -41,7 +42,8 @@ static uint16_t revert_from;
 static uint8_t revert_armed, baud_unconfirmed;
 
 /* Render budget: after a reply that is followed by a possibly large request (4 KB at up to 2 Mbaud into a 512-byte
- * FIFO) nothing is drawn until the next SOF, or 1 s. In the request window ui_poll runs at most every 1/4 s. */
+ * FIFO), nothing is drawn until the next SOF, or 1 s. In the request window ui_poll runs at most every 1/4 s, or
+ * 1/2 s while a file is open. */
 static uint8_t hot, quit_req;
 static uint16_t hot_from, ui_last;
 
@@ -104,14 +106,18 @@ static void link_text(const char *s)
     ui_poll();
 }
 
-static void drop_link(void)
+/* 1 = the ESP answered afterwards; 0 = it did not (still transparent, or at another rate): restart it via S_ESP. */
+static uint8_t drop_link(void)
 {
+    uint8_t ok;
+
     revert_armed = baud_unconfirmed = hot = 0;
-    esp_disconnect();
+    ok = esp_disconnect();
     rpc_reset();
     if (link_up)
         ui_disconnected();
     link_text("Disconnected");
+    return ok;
 }
 
 static void show_baud(const char *prefix)
@@ -164,7 +170,8 @@ static uint8_t serve_step(void)
         }
         /* Request window: the PC waits for our reply, so SD work cannot overrun the UART FIFO. */
         task_run(FPS * 2 / 5);
-        if ((uint16_t)(FRAMES - ui_last) >= FPS / 4) {
+        /* During a transfer render at most twice a second: every render delays the reply. */
+        if ((uint16_t)(FRAMES - ui_last) >= (rpc_transferring() ? FPS / 2 : FPS / 4)) {
             t0 = now_ticks();
             quit_req |= ui_poll();
             proto_exclude(t0, prof_add(&prof.ui, t0));   /* count it as ui only, not as the request's work */
@@ -176,7 +183,10 @@ static uint8_t serve_step(void)
         } while (r == RPC_REDISPATCH);
         if (r == RPC_SETBAUD && !change_baud(rpc_baud))
             return 1;
-        if (type == MT_ECHO || type == MT_SETBAUD || rpc_writing()) {   /* a 4 KB frame may follow */
+        /* A 4 KB frame may follow (ECHO, SET_BAUD, WRITE): no rendering until the next SOF or 1 s. Not for READ:
+         * rendering between READs overlaps the PC's turnaround, and without that pause the ESP's passthrough
+         * wedged after ~600 KB (checkpoint 2b, 0.9-0.9.2). */
+        if (type == MT_ECHO || type == MT_SETBAUD || rpc_writing()) {
             hot = 1;
             hot_from = FRAMES;
         }
@@ -193,7 +203,14 @@ static uint8_t serve_step(void)
         scr_event("Link speed reverted");
         last_rx = FRAMES;
     } else if ((uint16_t)(FRAMES - last_rx) > 10 * FPS) {
-        scr_event("Link lost: no request from the PC for 10 s");
+        /* Diagnostics: stray bytes and bad frames since the last good one tell silence from a rate mismatch. */
+        char msg[64], *p = str_cpy(msg, "Link lost: 10 s silent, junk ");
+        p = fmt_u32(p, rx_junk);
+        p = str_cpy(p, " bad ");
+        p = fmt_u32(p, rx_bad);
+        p = str_cpy(p, " uart ");
+        fmt_u32(p, UART_STAT);
+        scr_event(msg);
         return 1;
     }
     return 0;
@@ -267,15 +284,13 @@ static void run(void)
                 state = S_SERVE;
             } else {
                 ui_link_text("PC app not answering (P = IP)");
-                wait_then(2 * FPS, S_DISCOVER);
+                wait_then(2 * FPS, esp_alive() ? S_DISCOVER : S_ESP);
             }
             break;
 
         case S_SERVE:
-            if (serve_step()) {
-                drop_link();
-                wait_then(FPS, S_DISCOVER);
-            }
+            if (serve_step())
+                wait_then(FPS, drop_link() ? S_DISCOVER : S_ESP);
             break;
 
         case S_WAIT:

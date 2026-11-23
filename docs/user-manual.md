@@ -118,9 +118,14 @@ unreliable. Measured on a real Next:
 
 At the standard speed this is a limit of the Next's Wi-Fi module, not your network. The fastest rate the
 module and cabling handle cleanly is found automatically and remembered (`baud=` in `NXFT.CFG`); if a high
-rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). The settings
-take effect on the next connection, and the current rate is shown in the connection statistics
-of the PC window. Large transfers are best left running. You can keep using the PC while they run.
+rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). Max baud takes
+effect on the next connection or re-probe; **Chunk size** takes effect at once. Leave it at **4096** (the
+default): with smaller chunks, copies from the Next can stall at high speeds. If a copy from the Next ever
+stalls, NXFT restarts the Wi-Fi module and reconnects by itself within about 20 seconds; start the copy
+again, and if it keeps happening set **Read delay** to 5 or 10 ms in Settings. The current rate and chunk
+size are shown in the connection statistics of the PC window. If the link has stepped down (for example
+after Wi-Fi interference), the **re-probe** button (circular arrows, next to the connection indicator)
+climbs the ladder again without reconnecting; it is greyed out while a transfer runs. Large transfers are best left running. You can keep using the PC while they run.
 
 ## 7. Settings file on the Next (optional)
 

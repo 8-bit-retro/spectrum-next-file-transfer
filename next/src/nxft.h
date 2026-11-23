@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.8"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.3"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -172,6 +172,11 @@ struct stats {
     uint16_t mmu_fixes;
 };
 extern struct stats stats;
+extern uint16_t rx_junk, rx_bad;              /* proto.c: stray bytes / bad frames since the last good frame */
+/* Delay (ticks) before the next reply goes out; consumed by that send. Set by READ from its optional delay byte:
+ * a safety knob for the ESP passthrough wedge seen in 0.9-0.9.2 (checkpoint 2b); 0 by default. */
+extern uint32_t tx_delay;
+#define READ_DELAY_MS_DEFAULT 0
 
 /* ---- prof.c: request timing in raster-line ticks (STATS request) ---- */
 struct prof {
@@ -236,7 +241,8 @@ extern uint8_t esp_ip[4];
 uint8_t esp_init(void);                       /* 1 = ESP answers AT */
 uint8_t esp_discover(uint8_t *pc_ip, uint16_t *pc_port, char *host);
 uint8_t esp_connect(const uint8_t *ip, uint16_t port);   /* TCP + transparent mode */
-void esp_disconnect(void);                    /* leave transparent mode, close, back to 115200 */
+uint8_t esp_disconnect(void);                 /* leave transparent mode, close, back to 115200; 0 = ESP not answering */
+uint8_t esp_alive(void);                      /* answers AT at the current rate */
 extern uint32_t link_baud;                    /* nominal (ladder) rate in use, 115200 at the start of every session */
 uint8_t esp_baud_valid(uint32_t baud);        /* a ladder rate */
 uint8_t esp_set_baud(uint32_t baud);          /* leaves/re-enters transparent mode; 0 = ESP lost (link must be dropped) */
@@ -273,6 +279,7 @@ void proto_exclude(uint32_t from, uint32_t to);   /* time spent outside the requ
 #define RPC_SETBAUD    3                      /* reply sent; switch the UART to rpc_baud */
 extern uint32_t rpc_baud;
 extern uint8_t rpc_baud_failed;               /* the last switch failed: answer the next ECHO with ERROR Io */
+uint8_t rpc_transferring(void);               /* a file handle is open (a transfer is in progress) */
 uint8_t rpc_writing(void);                    /* a write handle is open (PC->Next transfer in progress) */
 void rpc_reset(void);                         /* close handles, abort writes */
 uint8_t rpc_dispatch(void);                   /* handle rx_frame, send reply */

@@ -70,6 +70,13 @@ public static class PerfReport
                 $"  PC  {r.Type,-9} n={r.Count} tries={r.Attempts} out={r.BytesOut} in={r.BytesIn} " +
                 $"rtt={Ms(r.RoundTrip / r.Count)} 1st={Ms(r.FirstByte / r.Count)} reply={Ms(r.Reply / r.Count)} total={r.RoundTrip.TotalSeconds:F1}s"));
         }
+        var data = rows.Where(r => r.Type is MessageType.Read or MessageType.Write && r.Count > 0).ToList();
+        if (data.Count > 0)
+        {
+            long n = data.Sum(r => r.Count), payload = data.Sum(r => r.Type == MessageType.Read ? r.BytesIn : r.BytesOut);
+            var rtt = TimeSpan.FromTicks(data.Sum(r => r.RoundTrip.Ticks) / n);
+            lines.Add(string.Create(inv, $"  DATA n={n} {payload / n} wire B per request, {Ms(rtt)} per request"));
+        }
         if (next is null)
         {
             lines.Add("  Next STATS not supported by this NXFT build");

@@ -11,12 +11,15 @@ public sealed partial class SettingsViewModel : ObservableObject
         TcpPort = s.TcpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         ChunkSize = s.ChunkSize;
         MaxBaud = s.MaxBaud;
+        ReadReplyDelay = s.ReadReplyDelay;
         Theme = s.Theme;
         ShowHiddenFiles = s.ShowHiddenFiles;
     }
 
     public static IReadOnlyList<int> ChunkSizes { get; } =
-        [.. new[] { 256, 512, 1024, 2048, 4096 }.Where(c => c <= ProtocolConstants.MaxChunkSize)];
+        [.. new[] { 256, 512, 1024, 1536, 2048, 2560, 2920, 3072, 3584, 4096 }.Where(c => c <= ProtocolConstants.MaxChunkSize)];
+
+    public static IReadOnlyList<int> ReadReplyDelays { get; } = [0, 5, 10, 15, 20, 30];
 
     public static IReadOnlyList<int> BaudRates { get; } = ProtocolConstants.BaudLadder;
 
@@ -31,6 +34,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial int MaxBaud { get; set; }
+
+    [ObservableProperty]
+    public partial int ReadReplyDelay { get; set; }
 
     [ObservableProperty]
     public partial ThemeChoice Theme { get; set; }
@@ -49,6 +55,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.TcpPort = ParsedPort ?? s.TcpPort;
         s.ChunkSize = ChunkSize;
         s.MaxBaud = MaxBaud;
+        s.ReadReplyDelay = ReadReplyDelay;
         s.Theme = Theme;
         s.ShowHiddenFiles = ShowHiddenFiles;
         return restart;

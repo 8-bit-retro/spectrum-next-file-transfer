@@ -100,7 +100,7 @@ public sealed class NextFileSystem(NextLink link, string displayName) : IFileSys
         public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
             var length = (ushort)Math.Min(buffer.Length, link.ChunkSize);
-            var reply = await link.RequestAsync(MessageType.Read, Messages.EncodeRead(handle, length), ct, SlowOperation);
+            var reply = await link.RequestAsync(MessageType.Read, Messages.EncodeRead(handle, length, link.ReadReplyDelay), ct, SlowOperation);
             reply.Payload.CopyTo(buffer);
             return reply.Payload.Length;
         }

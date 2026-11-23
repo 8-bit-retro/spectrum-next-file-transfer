@@ -86,6 +86,9 @@ public sealed class NextLink : IAsyncDisposable
     public event EventHandler<string>? Log;
 
     public int ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
+
+    /// <summary>Reply delay (ms) sent with each READ (protocol §3, optional byte); null = the Next's default (0).</summary>
+    public byte? ReadReplyDelay { get; set; }
     public int MaxAttempts { get; init; } = 8;
     public TimeSpan BaseTimeout { get; init; } = TimeSpan.FromMilliseconds(750);
     public LinkStatistics Statistics { get; } = new();
