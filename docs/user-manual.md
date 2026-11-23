@@ -108,13 +108,13 @@ Mouse support on the Next is **(planned)**.
 At the Wi-Fi module's standard speed (115,200 baud) the link moves about **9 KB per second**. From
 version 0.7 NXFT raises the speed by itself when you connect (the PC app log shows *Negotiating link
 speed…* and the rate it settled on, up to 2,000,000 baud) and steps down again if the link becomes
-unreliable. At 115,200 baud:
+unreliable. Measured on a real Next:
 
-| Size | Time |
-|---|---|
-| 100 KB | 11 seconds |
-| 1 MB | 2 minutes |
-| 10 MB | 20 minutes |
+| Size | 115,200 baud | 2,000,000 baud (PC→Next / Next→PC) |
+|---|---|---|
+| 100 KB | 11 seconds | 3 / 2 seconds |
+| 1 MB | 2 minutes | 27 / 20 seconds |
+| 10 MB | 20 minutes | 4½ / 3½ minutes |
 
 At the standard speed this is a limit of the Next's Wi-Fi module, not your network. The fastest rate the
 module and cabling handle cleanly is found automatically and remembered (`baud=` in `NXFT.CFG`); if a high
