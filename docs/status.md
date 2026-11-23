@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-23 (phase 6b/6c review fixes done, `NXFT.NEX 0.8`; hardware checkpoint 2a next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-23 (`NXFT.NEX 0.8`; hardware checkpoint 2a passed at 2 Mbaud; 6d next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-23 (phase 6b/6c review fixes done, `NXFT.NEX 0.8`; hardwar
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c code complete and reviewed (`NXFT.NEX 0.8`), **hardware checkpoint 2a pending**; 6d after |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d next |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -271,11 +271,22 @@ stack below 0xFF58 — the "0xF1C3" quoted for 0.7 above was `__BSS_head`). 0.8 
 memory: CRC-16 tables built by `crc16_init` at 0x4000–0x41FF, `tx_frame` at 0x4200–0x5306, ui.c's `panes`, `e`, `edit`,
 `msg`, `ask` at 0x5310–0x57DF (`U_*` in `nxft.h`, zeroed in `main`). **0.8: BSS end 0xF54A → ≈ 2.5 KB stack.**
 
-**Hardware checkpoint 2a (next):** deploy 0.8 (copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX`, quit, run) → reconnect → read the ladder
-result in the app log → 1 MiB PC→Next→PC with SHA-256 compare, `perf.log` per rate → X on the Next cancels a running job. If 2 Mbaud fails, use *Max baud* in Settings to test each
-rung. Things to watch: the ESP accepting non-standard rates (933333 etc.), the 3 s settle against the Next's ≈ 2.3 s switch, CRC errors in the
-UART RX at ≥ 921600, and the title-bar/progress behaviour with the render budget. Then **6d**: chunk/pacing tuning (chunks > 4096 need
-`MaxPayload` changes) and a "re-probe" button.
+**Hardware checkpoint 2a — passed (2026-11-23, real Next, NXFT 0.8, chunk 4096):**
+- Ladder reached **2 000 000 baud** at once (the ESP accepts the non-standard rates; 3 s settle was fine).
+- 1 MiB random file PC→Next→PC, SHA-256 identical. **0 CRC errors, 0 retries** at 2 Mbaud.
+- X on the Next during a PC→Next copy: "Job cancelled" on both sides, partial file removed (aborted CLOSE).
+
+| | PC→Next | Next→PC |
+|---|---|---|
+| 115200 (checkpoint 1) | 8.66 KB/s | 9.07 KB/s |
+| **2 Mbaud** | **38.5 KB/s** (26.6 s) | **50.4 KB/s** (20.3 s) |
+| per request (Write / Read RTT) | 98 ms: rx 31, sd 24, gap 31 | 74 ms: tx 17, work 20, gap 29, ui 20 |
+
+The wire is no longer the limit (4106 B = 20.5 ms at 2 Mbaud). Per 4 KiB request the fixed costs now dominate: ≈ 30 ms
+`gap` (PC + TCP/ESP turnaround), SD writes ≈ 24 ms, and on Next→PC ≈ 20 ms of `ui` (rendering is not budgeted for READ
+replies). **Next: 6d** — larger chunks (> 4096 needs `MaxPayload` / buffer changes on both sides; the Next's RX buffer
+is in the work page, `tx_frame` now ends at 0x5306), skip the request-window render during READ too, and a "re-probe"
+button.
 
 ## Environment notes
 
