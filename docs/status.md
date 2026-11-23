@@ -315,6 +315,10 @@ PC→Next chunk 2048 (0.9): 28.6 KB/s, 0 errors (4096 at 2a: 38.5 KB/s). RTT ≈
 - **The stall is the ESP (AT 1.2.0.0):** link-lost shows `junk 0 bad 0` — the Next receives nothing at all — while the ESP's
   TCP side stays up and redials the PC every ~9 s (passthrough auto-reconnect, no discovery logged). It happens when READ
   requests/replies follow each other too closely; never seen PC→Next.
+- **The workaround is not reliable** (user, after the 6d commit): several more 1 MiB Next→PC copies on 0.9.3 at chunk
+  4096, with read delay 5 and 0, stalled (lost link, auto-reconnected). So redraw-between-READs and a 5 ms delay only
+  made the stall rarer; the 3/3 passes above were luck. Not yet investigated: check `app.log` for where each run stopped,
+  and try read delay 10–20 ms and a lower Max baud (921600) to find a setting that holds. **Open issue.**
 - **0.8's ≈ 18 ms of drawing per READ was free:** it runs after the reply, overlapping the PC's ≈ 27 ms turnaround. Removing
   it (0.9's plan) gained nothing and exposed the stall; a fixed delay instead sits in series and is slower.
 - **Unexplained:** the 0.9.3 4096 run took 29.3 s (gap 57 ms, ui 39 ms per request; ~7 s outside requests on the PC) vs

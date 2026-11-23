@@ -120,7 +120,8 @@ At the standard speed this is a limit of the Next's Wi-Fi module, not your netwo
 module and cabling handle cleanly is found automatically and remembered (`baud=` in `NXFT.CFG`); if a high
 rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). Max baud takes
 effect on the next connection or re-probe; **Chunk size** takes effect at once. Leave it at **4096** (the
-default): with smaller chunks, copies from the Next can stall at high speeds. If a copy from the Next ever
+default): with smaller chunks, copies from the Next can stall at high speeds, and at 2,000,000 baud they can
+occasionally stall even at 4096 (under investigation). If a copy from the Next ever
 stalls, NXFT restarts the Wi-Fi module and reconnects by itself within about 20 seconds; start the copy
 again, and if it keeps happening set **Read delay** to 5 or 10 ms in Settings. The current rate and chunk
 size are shown in the connection statistics of the PC window. If the link has stepped down (for example
