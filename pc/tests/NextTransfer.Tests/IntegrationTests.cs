@@ -445,6 +445,46 @@ public class IntegrationTests
     }
 
     [Fact]
+    public async Task ChangeBaud_RefusedByNext_FailsWithoutRecovery()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200, RefuseSwitchAbove = 230400 });
+        var log = new List<string>();
+        rig.Connection.Link.Log += (_, l) => { lock (log) log.Add(l); };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(BaudResult.Failed, await rig.Connection.Link.ChangeBaudAsync(460800));
+        sw.Stop();
+        Assert.Equal(115200, rig.Connection.Link.Baud);
+        Assert.Equal(115200, rig.Sim.Baud);
+        Assert.False(rig.Connection.Link.IsFaulted);
+        lock (log) Assert.Contains(log, l => l.Contains("refused", StringComparison.Ordinal));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}: recovery should not have run");
+
+        var echo = await rig.Connection.Link.RequestAsync(MessageType.Echo, new byte[] { 1, 2, 3 });
+        Assert.Equal(new byte[] { 1, 2, 3 }, echo.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task Ladder_StopsAtARefusedRate()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200, RefuseSwitchAbove = 230400 }, maxBaud: 2_000_000);
+        Assert.Equal(230400, rig.Connection.Link.Baud);
+        Assert.Equal(230400, rig.Sim.Baud);
+    }
+
+    [Fact]
+    public async Task Upcall_IsDeliveredWhileAJobKeepsTheLinkBusy()
+    {
+        await using var rig = await Rig.StartAsync();
+        rig.Connection.JobRunning = true;
+        var upcall = rig.Sim.UpcallAsync(MessageType.PcList, Messages.EncodeListRequest(0, rig.PcRoot));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!upcall.IsCompleted && sw.Elapsed < TimeSpan.FromSeconds(5))
+            await rig.Connection.Link.RequestAsync(MessageType.Echo, new byte[64]);   // never idle, like a transfer
+        Assert.True(upcall.IsCompleted, "the upcall was not polled while the link was busy");
+        Assert.Equal(MessageType.PcList.ResponseOf(), (await upcall).Type);
+    }
+
+    [Fact]
     public async Task Ladder_TriesTheStoredRateFirst()
     {
         await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200, StoredBaud = 921600 }, maxBaud: 921600);

@@ -312,6 +312,14 @@ public sealed class NextLink : IAsyncDisposable
                 }
             }
             catch (LinkException) when (!IsFaulted) { }
+            catch (ProtocolException)
+            {
+                // The Next could not switch and is still at the old rate (protocol §5 step 2); TCP would have let the ECHO pass.
+                Baud = previous;
+                ClearRetryWindow();
+                Log?.Invoke(this, $"{baud:N0} baud refused by the Next; staying at {previous:N0}.");
+                return BaudResult.Failed;
+            }
         }
 
         Log?.Invoke(this, $"{baud:N0} baud did not verify; returning to {previous:N0}.");
@@ -319,7 +327,10 @@ public sealed class NextLink : IAsyncDisposable
         return BaudResult.Failed;
     }
 
-    /// <summary>After a failed switch: ask the Next to go back, then wait for it (or its own revert timer) and probe at the old rate.</summary>
+    /// <summary>
+    /// After a failed switch: ask the Next to go back, then wait for it (or its own revert timer) and probe at the old rate.
+    /// The probe is a small ECHO, not PING: a PING may be answered with an upcall, which would be lost here.
+    /// </summary>
     private async Task RecoverAsync(int previous, CancellationToken ct)
     {
         for (var attempt = 1; attempt <= 2; attempt++)
@@ -336,11 +347,21 @@ public sealed class NextLink : IAsyncDisposable
         Baud = previous;
         await Task.Delay(BaudRevertWait, ct);
         var deadline = Stopwatch.GetTimestamp() + (long)(BaudRecoveryWindow.TotalSeconds * Stopwatch.Frequency);
+        var probe = new byte[16];
+        Random.Shared.NextBytes(probe);
         while (true)
         {
             try
             {
-                await ExchangeAsync(MessageType.Ping, ReadOnlyMemory<byte>.Empty, TimeSpan.Zero, ct, fault: false, attempts: 1);
+                var echo = await ExchangeAsync(MessageType.Echo, probe, TimeSpan.Zero, ct, fault: false, attempts: 1);
+                if (!echo.Payload.Span.SequenceEqual(probe))
+                    throw Fault(new LinkException($"The Next answered the recovery probe at {previous:N0} baud with the wrong data."));
+                ClearRetryWindow();
+                return;
+            }
+            catch (ProtocolException)
+            {
+                // An ERROR reply still proves the Next hears us at this rate.
                 ClearRetryWindow();
                 return;
             }

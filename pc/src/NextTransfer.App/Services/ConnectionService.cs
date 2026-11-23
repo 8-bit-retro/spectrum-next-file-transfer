@@ -56,7 +56,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     }
 
     /// <summary>Takes effect from the next connection.</summary>
-    public void ApplyChunkSize()
+    public void ApplyLinkSettings()
     {
         if (_server is not null)
         {

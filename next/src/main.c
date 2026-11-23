@@ -128,11 +128,14 @@ static uint8_t change_baud(uint32_t baud)
     prev_baud = link_baud;
     if (!esp_set_baud(baud))
         return 0;
-    if (link_baud != prev_baud) {
+    if (baud == prev_baud) {
+        scr_event("Link speed unchanged");
+    } else if (link_baud == baud) {
         revert_armed = baud_unconfirmed = 1;
         revert_from = FRAMES;
         show_baud("Link speed trial: ");
     } else {
+        rpc_baud_failed = 1;          /* still at prev_baud: the PC's ECHO probe gets ERROR Io */
         scr_event("Link speed change failed");
     }
     last_rx = FRAMES;
@@ -164,7 +167,7 @@ static uint8_t serve_step(void)
         if ((uint16_t)(FRAMES - ui_last) >= FPS / 4) {
             t0 = now_ticks();
             quit_req |= ui_poll();
-            prof_add(&prof.ui, t0);
+            proto_exclude(t0, prof_add(&prof.ui, t0));   /* count it as ui only, not as the request's work */
             ui_last = FRAMES;
         }
         do {
@@ -173,7 +176,7 @@ static uint8_t serve_step(void)
         } while (r == RPC_REDISPATCH);
         if (r == RPC_SETBAUD && !change_baud(rpc_baud))
             return 1;
-        if (type == MT_OPENWRITE || type == MT_WRITE || type == MT_ECHO || type == MT_SETBAUD) {
+        if (type == MT_ECHO || type == MT_SETBAUD || rpc_writing()) {   /* a 4 KB frame may follow */
             hot = 1;
             hot_from = FRAMES;
         }
@@ -336,6 +339,7 @@ int main(void)
     }
     t_init();
     prof_init();
+    crc16_init();
     if (crc16(0xFFFF, "123456789", 9) != 0x29B1) {
         fatal(" CRC-16 self-test failed");
     } else {

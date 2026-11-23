@@ -215,7 +215,7 @@ public sealed partial class MainViewModel : ObservableObject
         var restart = edited.ApplyTo(_settings);
         _settings.Save();
         ThemeService.Apply(_settings.Theme);
-        _service.ApplyChunkSize();
+        _service.ApplyLinkSettings();
         if (restart)
             await _service.RestartAsync();
         if (hiddenChanged)

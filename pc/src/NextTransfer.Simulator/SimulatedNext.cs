@@ -41,6 +41,9 @@ public sealed class SimulatorOptions
     /// <summary>Rate above which <see cref="DegradedDrop"/> applies; 0 = never.</summary>
     public int DegradeAbove { get; set; }
 
+    /// <summary>Rate above which the simulated Next cannot switch: it answers SET_BAUD OK, stays put, and fails the next ECHO with Io (NXFT 0.8). 0 = off.</summary>
+    public int RefuseSwitchAbove { get; set; }
+
     /// <summary>Omit the HELLO baud trailer, like a Next build older than 0.7.</summary>
     public bool NoBaudSupport { get; set; }
 }
@@ -64,7 +67,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     private double _wireDebtMs;
     private long _wireClockMs;
     private int _previousBaud;
-    private long _revertAtMs = -1;   // _clock time at which a broken link reverts; -1 = link healthy
+    private long _revertAtMs = -1;
+    private bool _baudFailed;        // the last switch failed: the next ECHO answers ERROR Io; any request clears it   // _clock time at which a broken link reverts; -1 = link healthy
 
     public string Root { get; } = Path.GetFullPath(root);
     public int Baud { get; private set; } = (options ?? new SimulatorOptions()).Baud;
@@ -175,7 +179,9 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
             case MessageType.SetBaud when reply[1] != (byte)MessageType.Error:
                 await Task.Delay(_options.BaudSwitchDelay, ct);
                 var target = (int)Messages.DecodeU32(frame.Payload.Span);
-                if (target != Baud) // a retried SET_BAUD must not overwrite the rate to revert to
+                if (_options.RefuseSwitchAbove > 0 && target > _options.RefuseSwitchAbove)
+                    _baudFailed = true;
+                else if (target != Baud) // a retried SET_BAUD must not overwrite the rate to revert to
                 {
                     _previousBaud = Baud;
                     Baud = target;
@@ -206,6 +212,10 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
         {
             var code = ex is UnauthorizedAccessException ? ErrorCode.AccessDenied : ErrorCode.Io;
             return FrameEncoder.Encode(MessageType.Error, frame.Seq, Messages.EncodeError(code, ex.Message));
+        }
+        finally
+        {
+            _baudFailed = false;   // reported by this request (if ECHO) or not at all
         }
     }
 
@@ -383,6 +393,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
             }
 
             case MessageType.Echo:
+                if (_baudFailed)
+                    throw new ProtocolException(ErrorCode.Io, "Baud change failed");
                 return p.ToArray();
 
             case MessageType.Status:

@@ -24,6 +24,7 @@ static uint8_t last_seq;
 static uint8_t have_last;
 static uint16_t chunk_size = 2048;
 uint32_t rpc_baud;
+uint8_t rpc_baud_failed;      /* set by main.c: the next ECHO reports the failed switch */
 
 static const uint8_t *rp;     /* request payload read pointer */
 static const uint8_t *rend;   /* end of request payload */
@@ -150,6 +151,16 @@ void rpc_reset(void)
             close_handle(&handles[i], 1);
     fs_list_reset();
     have_last = 0;
+    rpc_baud_failed = 0;
+}
+
+uint8_t rpc_writing(void)
+{
+    uint8_t i;
+    for (i = 0; i < MAX_HANDLES; ++i)
+        if (handles[i].mode == H_WRITE)
+            return 1;
+    return 0;
 }
 
 static void core_version(char *dst)
@@ -209,6 +220,7 @@ uint8_t rpc_dispatch(void)
     uint8_t i, mode;
     uint16_t n, want;
     uint32_t v, t0;
+    uint8_t baud_failed;
 
     if (type & MT_RESPONSE)
         return RPC_CONTINUE;      /* a late answer to an upcall we stopped waiting for */
@@ -220,6 +232,8 @@ uint8_t rpc_dispatch(void)
         return RPC_CONTINUE;
     }
 
+    baud_failed = rpc_baud_failed;    /* reported by this request if it is the ECHO probe; cleared by any request */
+    rpc_baud_failed = 0;
     rp = RX_PAYLOAD;
     rend = RX_PAYLOAD + RX_LEN;
     bad = 0;
@@ -438,6 +452,12 @@ uint8_t rpc_dispatch(void)
         break;
 
     case MT_ECHO:
+        if (baud_failed) {
+            /* The switch failed and we are still at the old rate; TCP would let the ECHO verify regardless. */
+            err = E_IO;
+            msg = "Baud change failed";
+            break;
+        }
         len = RX_LEN;
         memcpy(out, RX_PAYLOAD, len);
         break;

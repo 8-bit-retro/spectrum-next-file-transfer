@@ -127,7 +127,8 @@ busy with the SD card. Cost: it is strictly stop-and-wait, one request in flight
 
 At higher baud rates the Next's own drawing is part of the same problem: a screen redraw takes far longer
 than the 2.5 ms in which a 512-byte UART FIFO fills at 2 Mbaud. The **render budget** therefore applies:
-after replying to `OPEN_WRITE`, `WRITE`, `ECHO` or `SET_BAUD` (the next frame may be 4 KB) the Next does not
+after replying to `ECHO` or `SET_BAUD`, or to any request while a write handle is open (a PC→Next transfer, where
+`PING` and `STATUS` replies are also followed by a 4 KB `WRITE`), the Next does not
 draw until the next frame starts or 1 s passes; in the request window (frame complete, PC waiting) it draws
 at most every 1/4 s, so progress and the X key still work during a transfer. `uart_read` has a ~67 T/byte
 fast path for the same reason.
@@ -136,8 +137,11 @@ fast path for the same reason.
 
 After HELLO the PC climbs the ladder (stored rate first, then upwards, capped by *Max baud*). Each step is
 `SET_BAUD` → the Next leaves transparent mode, retunes the ESP with `AT+UART_CUR` using the rate its divider
-really produces, re-enters transparent mode → the PC waits 3 s and verifies with a 4 KiB `ECHO`. A failed step
-rolls both ends back (the PC explicitly, the Next after a 6 s revert timer) without faulting the link. The
+really produces, re-enters transparent mode → the PC waits 3 s and verifies with a 4 KiB `ECHO`. TCP decouples
+the two UARTs, so an `ECHO` alone cannot prove the Next switched: if the switch failed on the Next side it answers
+that `ECHO` with `ERROR Io` and the PC simply stays at the old rate. A step that fails on the wire rolls both ends
+back (the PC explicitly, the Next after a 6 s revert timer) without faulting the link; the PC's recovery probe is a
+small `ECHO`, not `PING`, so no upcall can be consumed by it. The
 Next saves the rate once a real request has succeeded at it. During transfers the PC counts requests that
 needed a retry and steps down one rung when more than 5 % of the last 64 did. The sequence is specified in
 protocol.md §5.
@@ -145,7 +149,9 @@ protocol.md §5.
 ### 3.4 Upcalls (Next → PC)
 
 The PC is the only side that sends requests, so the Next can only speak when spoken to. The PC sends an
-idle `PING` every 250 ms; the Next may answer with an upcall frame instead of `PONG`. This is how the Next
+idle `PING` every 250 ms, and while a job runs one `PING` per second on a fixed schedule (a transfer never
+leaves the link idle, and the Next's X key is a `CANCEL` upcall); the Next may answer with an upcall frame
+instead of `PONG`. This is how the Next
 browses the PC (`PC_LIST`), starts copies (`JOB`) and manipulates PC files. Only one upcall is pending
 at a time.
 
@@ -160,7 +166,8 @@ by the PC.
 
 Main RAM is full, so the Next app pages 8 KB banks in with `IDE_BANK` (10 pages: work, save, 4 per pane).
 Slot 3 (0x6000) normally holds the work page with the receive buffer. The tilemap and font sit in page 11
-(BASIC's contents are saved at start-up and restored on exit). Stack is about 2.8 KB, so recursion is
+(BASIC's contents are saved at start-up and restored on exit). The CRC-16 tables are built at start-up in
+unused ULA screen memory (0x5200–0x53FF). Stack is about 1.3 KB (0xFA23–0xFF58), so recursion is
 avoided (recursive delete is iterative with one directory handle open).
 
 ## 4. Languages, tools and dependencies
@@ -184,7 +191,7 @@ avoided (recursive delete is iterative with one directory handle open).
 | Limit | Detail |
 |---|---|
 | **Baud rate: 115200 at 0.6** | The ESP-01 powers up at 115200 and the Next UART derives its rate from the video clock via a prescaler. Throughput there is **UART-bound** at about 8.7–9.1 KB/s (raw line speed 11.5 KB/s). Measured on hardware: a 4106-byte frame takes about 356 ms on the wire. |
-| Higher baud rates (0.7, awaiting hardware checkpoint 2a) | Ladder 115200 → 230400 → 460800 → 921600 → 2 Mbaud via `AT+UART_CUR` with automatic step-down (§3.3.1). Without flow control the ceiling is set by the Next's 512-byte UART FIFO, the ESP's buffering during Wi-Fi stalls and the Z80 receive loop, so the real maximum is only known by measuring on hardware. |
+| Higher baud rates (0.7–0.8, awaiting hardware checkpoint 2a) | Ladder 115200 → 230400 → 460800 → 921600 → 2 Mbaud via `AT+UART_CUR` with automatic step-down (§3.3.1). Without flow control the ceiling is set by the Next's 512-byte UART FIFO, the ESP's buffering during Wi-Fi stalls and the Z80 receive loop, so the real maximum is only known by measuring on hardware. |
 | Stop-and-wait | One request in flight, so every chunk pays a round trip (Wi-Fi, ESP, Z80 loop). Measured fixed cost is about 50 ms per request, negligible at 115200 but dominant at higher rates. Chunk sizes up to 4096 help. |
 | ESP segmenting | The ESP sends about 2920-byte TCP segments in transparent mode, so the first byte of a large read reply arrives about 290 ms late. Harmless at present. |
 | 2.4 GHz Wi-Fi only | ESP8266 limitation. |
@@ -209,8 +216,8 @@ avoided (recursive delete is iterative with one directory handle open).
 - Free space reads as 0 (`F_GETFREE` with a drive letter).
 - No source timestamps applied to files created on the Next yet (no esxDOS call used).
 - Delete on the Next is permanent and recursive delete shows no progress on the PC until finished.
-- Main RAM is full: about 2.8 KB of stack, strings given to the tilemap routines must be in main RAM,
-  and code and BSS end at roughly 0xF433.
+- Main RAM is full: about 1.3 KB of stack, strings given to the tilemap routines must be in main RAM,
+  and code, data and BSS end at 0xFA23 (`__BSS_END_tail` in `next/build/NXFT.map`; the stack grows down from 0xFF58).
 - The Next runs at 28 MHz for the life of the app; `nextreg 0x07` is restored on every exit path.
 - No mouse, no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
 

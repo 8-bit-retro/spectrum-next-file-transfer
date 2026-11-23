@@ -4,6 +4,7 @@
  *
  * Memory map (phase 5), CPU view:
  *   0x4000-0x5106  tx_frame (ULA screen memory; the ULA display is off)
+ *   0x5200-0x53FF  CRC-16 tables (built by crc16_init)
  *   0x5800-0x5AFF  temporary stack for M_P3DOS calls (TEMP_SP)
  *   0x5C00-        system variables (ROM IM1 handler: FRAMES)
  *   0x6000-0x7FFF  MMU slot 3: our "work page" (layout below). The pane store pages and page 11
@@ -18,7 +19,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.7"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.8"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -112,6 +113,7 @@ uint32_t uart_set_baud(uint32_t baud);       /* main.c: sets the prescaler, retu
 uint32_t uart_baud_round(uint32_t baud);     /* the rate uart_set_baud(baud) would produce */
 
 /* ---- crc.asm / crc32 in rpc.c ---- */
+void crc16_init(void);                        /* builds the table at 0x5200-0x53FF; call before crc16 */
 uint16_t crc16(uint16_t crc, const void *p, uint16_t n);
 uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n);
 
@@ -252,6 +254,7 @@ uint8_t proto_poll(void);
 void proto_send(uint8_t type, uint8_t seq, uint16_t len);   /* payload already in TX_PAYLOAD */
 void proto_resend(void);
 void proto_send_nak(void);
+void proto_exclude(uint32_t from, uint32_t to);   /* time spent outside the request's work (request-window UI) */
 
 /* ---- rpc.c ---- */
 #define RPC_CONTINUE   0
@@ -259,6 +262,8 @@ void proto_send_nak(void);
 #define RPC_REDISPATCH 2                      /* rx_frame holds a new request: dispatch it again */
 #define RPC_SETBAUD    3                      /* reply sent; switch the UART to rpc_baud */
 extern uint32_t rpc_baud;
+extern uint8_t rpc_baud_failed;               /* the last switch failed: answer the next ECHO with ERROR Io */
+uint8_t rpc_writing(void);                    /* a write handle is open (PC->Next transfer in progress) */
 void rpc_reset(void);                         /* close handles, abort writes */
 uint8_t rpc_dispatch(void);                   /* handle rx_frame, send reply */
 

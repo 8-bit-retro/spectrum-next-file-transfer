@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-23 (phase 6b/6c implemented; review fixes pending, then hardware checkpoint 2a). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-23 (phase 6b/6c review fixes done, `NXFT.NEX 0.8`; hardware checkpoint 2a next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-23 (phase 6b/6c implemented; review fixes pending, then ha
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c code complete (`NXFT.NEX 0.7`), **hardware checkpoint 2a pending**; 6d after |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c code complete and reviewed (`NXFT.NEX 0.8`), **hardware checkpoint 2a pending**; 6d after |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -244,34 +244,27 @@ pacing tuning at each stable rate (checkpoint 2).
   `DegradedDrop`, `NoBaudSupport`. Tests (+6): HELLO codec, ChangeBaud, old build rejected, ladder to cap, ladder stops at the first
   failure, stored rate first, step-down. In the test rig the ladder is off unless `maxBaud` is given.
 
-**Review of 6b/6c (2026-11-23, Opus) — fix these BEFORE checkpoint 2a** (plan first: multi-file, behaviour-changing):
-1. **Bug — a failed switch on the Next passes the PC's ECHO check.** If the Next cannot switch (no OK to
-   `AT+UART_CUR`, or rollback), it stays at the old rate and re-enters transparent mode; TCP decouples the two
-   UARTs, so the 4 KiB ECHO still verifies and `ChangeBaudAsync` returns `Ok`. The PC then believes the new rate
-   (timeouts too short, ladder keeps climbing, a later step-down may *raise* the Next's rate). Fix: Next sets a
-   flag in `change_baud` when `link_baud` did not change, and `rpc.c` answers the next ECHO with `ERROR Io`
-   ("Baud change failed"; flag cleared by any request). PC: in the ECHO loop of `ChangeBaudCoreAsync`, a
-   `ProtocolException` → `Baud = previous`, return `Failed`, no `RecoverAsync`. Simulator option (e.g.
-   `RefuseSwitchAbove`) + test. protocol.md §5.
-2. **Bug — the Next's X key (CANCEL upcall) is probably no longer delivered during a transfer.** Upcalls only
-   travel as PING replies; while `JobRunning` the poller needs 2 s of *link idleness*, which a continuous transfer
-   never has. Fix in `NextConnection.StartPolling`: while a job runs, PING on a fixed schedule (every 1 s since the
-   last poll, regardless of `IdleTime`); idle behaviour unchanged. Re-verify X on hardware.
-3. **Render budget gap.** `hot` is only set after OPEN_WRITE / WRITE / ECHO / SET_BAUD replies; during a PC→Next
-   job, PING and STATUS replies are followed by a 4 KB WRITE while the Next may be rendering → FIFO overflow → NAK
-   → retries → step-down pressure. Fix: add `rpc_writing()` (any `H_WRITE` handle open) in `rpc.c`; in
-   `serve_step` set `hot` when `type == MT_ECHO || type == MT_SETBAUD || rpc_writing()`.
-4. **Recovery probe uses PING.** In `NextLink.RecoverAsync` a PING may be answered with a pending upcall, which is
-   ignored; a JOB upcall is never re-sent, so it would be lost. Fix: probe with a small ECHO instead.
-5. Minor: after the stored rate fails, `NegotiateBaudAsync` climbs to it again (~12 s wasted) — cap the climb one
-   rung below the failed stored rate. Rename `ConnectionService.ApplyChunkSize` (now also applies Max baud).
-   SET_BAUD to the current rate shows "Link speed change failed" on the Next — show "unchanged". Request-window
-   `ui_poll` time is counted in both `ui` and `work` in the PERF report — subtract it from `work` (or note it).
-6. Watch at checkpoint 2a: the 3 s `BaudSettle` vs the Next's ≈ 2.3–2.5 s switch (an ECHO arriving early is
-   swallowed as `+IPD` in command mode; the 3 tries cover it, but consider 4 s).
+**Review of 6b/6c (2026-11-23, Opus) — all fixed in `NXFT.NEX 0.8`** (PC 63/63 tests, `next/build.ps1` clean):
+1. **Failed switch passed the ECHO check** (TCP decouples the UARTs). Now `change_baud` sets `rpc_baud_failed` when
+   `link_baud` ≠ the requested rate; `rpc.c` answers the next ECHO with `ERROR Io` "Baud change failed" (any request
+   clears it). PC: a `ProtocolException` in the ECHO loop → `Baud = previous`, `Failed`, no recovery. Simulator
+   `RefuseSwitchAbove` / `--refuse-above`; tests `ChangeBaud_RefusedByNext_FailsWithoutRecovery`, `Ladder_StopsAtARefusedRate`.
+2. **X (CANCEL) during a transfer:** while `JobRunning` the poller PINGs every `BusyPollInterval` (now 1 s) on a fixed
+   schedule, not after idleness. Test `Upcall_IsDeliveredWhileAJobKeepsTheLinkBusy`. **Re-verify X on hardware.**
+3. **Render budget:** `hot` after ECHO / SET_BAUD or while any write handle is open (`rpc_writing()`).
+4. **Recovery probe** is a 16-byte ECHO (an ERROR reply also counts as heard), so no upcall is consumed.
+5. Stored rate failed → climb capped at `RungBelow(stored)`; `ApplyChunkSize` → `ApplyLinkSettings`; SET_BAUD to the
+   current rate shows "Link speed unchanged"; request-window `ui_poll` time is moved out of `work` (`proto_exclude`).
+6. `BaudSettle` left at 3 s — still a watch item for checkpoint 2a.
 
-**Hardware checkpoint 2a (next):** deploy 0.7 (copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX`, quit, run) → reconnect → read the ladder
-result in the app log → 1 MiB PC→Next→PC with SHA-256 compare, `perf.log` per rate. If 2 Mbaud fails, use *Max baud* in Settings to test each
+**Memory correction (0.8):** earlier "BSS end" figures here were `__BSS_head`, not the end. Real end of code+data+BSS
+(`__BSS_END_tail`): 0.7 = 0xFBC7 (≈ 900 B stack below 0xFF58); 0.8 first build = 0xFCF0 (616 B — the 256-aligned CRC
+table had slipped over a page boundary). Fix: the CRC-16 tables are now built at start-up by `crc16_init` in unused ULA
+screen memory (0x5200–0x53FF; generator checked against the old table, and `main` still self-tests 0x29B1).
+**0.8: code end 0xE633, BSS end 0xFA23 → ≈ 1.3 KB stack.**
+
+**Hardware checkpoint 2a (next):** deploy 0.8 (copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX`, quit, run) → reconnect → read the ladder
+result in the app log → 1 MiB PC→Next→PC with SHA-256 compare, `perf.log` per rate → X on the Next cancels a running job. If 2 Mbaud fails, use *Max baud* in Settings to test each
 rung. Things to watch: the ESP accepting non-standard rates (933333 etc.), the 3 s settle against the Next's ≈ 2.3 s switch, CRC errors in the
 UART RX at ≥ 921600, and the title-bar/progress behaviour with the render budget. Then **6d**: chunk/pacing tuning (chunks > 4096 need
 `MaxPayload` changes) and a "re-probe" button.

@@ -53,6 +53,12 @@ uint8_t proto_poll(void)
     return RX_OK;
 }
 
+void proto_exclude(uint32_t from, uint32_t to)
+{
+    if (t_rx)
+        t_rx += to - from;
+}
+
 /* Sends tx_frame; work = request complete -> reply starts, tx = UART write time. */
 static void send_timed(void)
 {

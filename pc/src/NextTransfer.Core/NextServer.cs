@@ -26,8 +26,11 @@ public sealed class NextConnection : IAsyncDisposable
     public NextFileSystem FileSystem { get; }
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Idle PING interval while a job is running. Not zero: the Next's X key (CANCEL) is an upcall and only travels as a PING reply.</summary>
-    public TimeSpan BusyPollInterval { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>
+    /// PING interval while a job is running, on a fixed schedule rather than after idleness (a transfer is never idle). Not zero: the
+    /// Next's X key (CANCEL) is an upcall and only travels as a PING reply.
+    /// </summary>
+    public TimeSpan BusyPollInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Minimum gap between running-state STATUS notices; the final (non-running) one is always sent.</summary>
     public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -64,13 +67,18 @@ public sealed class NextConnection : IAsyncDisposable
     {
         _poller = Task.Run(async () =>
         {
+            var lastPoll = Environment.TickCount64;
             while (!_cts.IsCancellationRequested && !Link.IsFaulted)
             {
                 try
                 {
                     await Task.Delay(PollInterval, _cts.Token);
-                    if (Link.IdleTime >= (JobRunning ? BusyPollInterval : PollInterval))
+                    var due = JobRunning
+                        ? Environment.TickCount64 - lastPoll >= (long)BusyPollInterval.TotalMilliseconds
+                        : Link.IdleTime >= PollInterval;
+                    if (due)
                     {
+                        lastPoll = Environment.TickCount64;
                         // Drain all queued upcalls back-to-back.
                         while (await Link.PollAsync(_cts.Token)) { }
                     }
@@ -127,6 +135,7 @@ public sealed class NextConnection : IAsyncDisposable
             log?.Invoke($"Stored link speed {stored:N0} baud: {result}.");
             if (result == BaudResult.Ok || result == BaudResult.Rejected)
                 return Link.Baud;
+            maxBaud = Math.Min(maxBaud, NextLink.RungBelow(stored));   // don't climb back to the rate that just failed
         }
 
         while (NextLink.RungAbove(Link.Baud) is var rung && rung != 0 && rung <= maxBaud)

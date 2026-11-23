@@ -149,17 +149,21 @@ upcall again at the next PING, except `JOB`, which is never re-sent (the PC may 
    if the ESP did switch after all, tells it blind to return) and probes again; if the ESP is lost the link is
    dropped and the normal reconnect (hard reset) recovers it.
 3. Next re-enters transparent mode (`AT+CIPSEND`) and waits for the PC. It also resets its `last_rx` clock, so
-   the 10 s link-lost check starts from here.
+   the 10 s link-lost check starts from here. If the switch failed and the Next is still at the old rate, it
+   answers the next `ECHO` with `ERROR Io` ("Baud change failed"); any request clears that state. (TCP decouples
+   the PC from the Next's UART, so the `ECHO` would otherwise verify at either rate.)
 4. PC waits 3 s, then sends `ECHO` with 4 KiB of pseudo-random data, up to 3 tries, **without faulting the
-   link**. Pass → rate kept. Fail → PC sends `SET_BAUD(previous)` twice (ignoring failures), switches its own
-   notion of the rate back, waits about 4 s and probes with `PING` for up to 8 s; only if that fails is the
-   link faulted. The Next independently **reverts** (to the previous rate, via the same steps) if no valid frame
+   link**. Pass → rate kept. `ERROR` reply → the Next is still at the previous rate: the PC switches its own
+   notion back and the step has failed, with no recovery. No valid reply → PC sends `SET_BAUD(previous)` twice
+   (ignoring failures), switches its own notion of the rate back, waits about 4 s and probes with a 16-byte
+   `ECHO` for up to 8 s (not `PING`, whose reply may carry an upcall); only if that fails is the link faulted. The Next independently **reverts** (to the previous rate, via the same steps) if no valid frame
    arrives within 6 s of re-entering transparent mode; any valid frame disarms that timer.
 5. The new rate is **confirmed** by the first valid request that is neither `ECHO` nor `SET_BAUD`; the Next then
    saves it as `baud=` in `NXFT.CFG` (during the request window, before replying). Every session, and every
    NXFT start, begins at 115200: `esp_disconnect` returns the ESP to 115200.
 6. Probe ladder (PC, after HELLO and before the app is told the Next is connected): the stored rate first (if ≤
-   the cap), then upwards from the current rate until the first failure or the cap (setting *Max baud*).
+   the cap), then upwards from the current rate until the first failure or the cap (setting *Max baud*); if
+   the stored rate failed, the climb stops one rung below it.
    Ladder: 115200 → 230400 → 460800 → 921600 → 2000000. More than 3 retried requests in a 64-request window
    (> 5 %) while above 115200 → the PC steps down one rung (same sequence) before its next request.
 7. A Next that answers `SET_BAUD` with an error (`Unsupported`) leaves the rate unchanged.
