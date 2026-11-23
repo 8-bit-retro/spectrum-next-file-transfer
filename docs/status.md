@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-22 (phase 6 started). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-23 (phase 6 checkpoint 1). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-22 (phase 6 started). Branch: `feature/phase6-speed` (from
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a (timing instrumentation) coded; hardware checkpoint 1 pending |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed (UART-bound at 115200); 6b next |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -124,7 +124,7 @@ drives=CD
 ```
 
 **Open items (carry forward):**
-- **Throughput ~4.5–5 KB/s** at 115200 (1.1 MB: PC→Next 220 s, Next→PC 248 s), target 9–10 KB/s. 4096-byte
+- ~~**Throughput ~4.5–5 KB/s**~~ (closed 2026-11-23: 8.7–9.1 KB/s, see phase 6) at 115200 (1.1 MB: PC→Next 220 s, Next→PC 248 s), target 9–10 KB/s. 4096-byte
   chunks gave 217 s vs 220 s at 2048, so the cost is per byte, not per request. Next step: time the phases of a
   request on the Next (UART RX, SD I/O, TX) before changing anything.
 - Free space 0 (above); received files are not given their source timestamp (no esxDOS call used yet).
@@ -199,7 +199,7 @@ path, full render only in the request window); **6c** PC ladder (stored rate fir
 cap setting, re-probe), step-down at > 5 % retries per 64 frames, simulator `--max-baud`; **6d** chunk /
 pacing tuning at each stable rate (checkpoint 2).
 
-**6a done in code, not yet run on hardware:**
+**6a done** (verified on hardware 2026-11-23):
 - Next `NXFT.NEX 0.6`: `prof.c`. Ticks are raster lines (nextreg 0x1E/0x1F, ~64 µs), calibrated against
   the frame interrupt at start-up (`prof_init`), using the 24-bit FRAMES. `rx`, `work` (incl. `sd`), `tx`,
   `gap`, `ui` are accumulated in `proto.c` / `rpc.c` / `main.c`. Code end 0xEA3B, BSS end 0xF433 (~2.8 KB stack).
@@ -209,12 +209,26 @@ pacing tuning at each stable rate (checkpoint 2).
   at job start and logs a `PERF` block at job end to the log pane and `%APPDATA%\NXFT\perf.log`.
 - Tests 54/54 (+2: STATS codec, profile against the simulator).
 
-**Next session — start here:**
-1. The App binaries were not rebuilt (the running NextTransfer.exe locked its DLLs): close the app, then
-   `dotnet build pc/NextTransfer.slnx`.
-2. `next/build.ps1` output is current; the user deploys 0.6 over `D:/NXFT/NXFT.NEX`.
-3. Checkpoint 1: copy a 1 MiB random file PC→Next and back (regenerate it in the scratchpad:
-   `head -c 1048576 /dev/urandom > perf1mb.bin`), read `%APPDATA%\NXFT\perf.log`, fix the dominant cost.
+**Checkpoint 1** (2026-11-23, real Next, 115200, chunk 4096, 1 MiB random file, SHA-256 identical, 0 CRC / 0 retries):
+
+| | PC→Next | Next→PC |
+|---|---|---|
+| Throughput | 8.66 KB/s (118.3 s) | 9.07 KB/s (113.0 s) |
+| Next UART time (rx / tx) | 94.0 s (≈367 ms per Write) | 88.7 s (≈345 ms per Read) |
+| SD | 6.9 s | 2.1 s |
+| gap + ui (all ~520 requests) | 15.3 + 10.9 s | 16.1 + 11.5 s |
+
+- **The link is UART-bound:** 4106 bytes take 356 ms on the wire at 115200 (11.52 KB/s raw), which matches
+  the measured RX/TX time. No Next-side fix is needed before 6b. The phase 4 throughput item (4.5–5 KB/s)
+  is closed: it roughly doubled during phase 5.
+- Read `1st` ≈ 290 ms: the ESP sends ~2920-byte TCP segments in transparent mode, so the first byte arrives late. It's harmless.
+- Minor (≈7 %): idle PINGs (131) and STATUS (133) still interleave during a job. Suppress PING while a
+  job runs and throttle STATUS to ≤ 1/s.
+- At higher rates the fixed ≈ 50 ms per request on the Next (gap ≈ 30 ms, ui ≈ 21 ms) will dominate. Hence
+  "full render only in the request window" (6b) and larger chunks (6d).
+
+**Next — 6b:** Next `SET_BAUD` (protocol §5), `baud=` in NXFT.CFG, HELLO trailer, faster `uart_read`,
+render budget; plus the PING/STATUS suppression above.
 
 ## Environment notes
 
