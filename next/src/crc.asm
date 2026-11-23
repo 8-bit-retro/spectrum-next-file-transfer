@@ -2,14 +2,14 @@
 ; Check value: crc16(0xFFFF, "123456789", 9) = 0x29B1.
 ; Tables: high bytes on one 256-byte page, low bytes on the next, so a table lookup is
 ; "ld d,page / ld e,index". They are built at start-up by crc16_init in ULA screen memory
-; (0x5200-0x53FF, unused: the ULA display is off), saving 512 bytes plus alignment padding in main RAM.
+; (0x4000-0x41FF, unused: the ULA display is off), saving 512 bytes plus alignment padding in main RAM.
 
 SECTION code_user
 
 PUBLIC _crc16
 PUBLIC _crc16_init
 
-defc _crc16_tab = 0x5200
+defc _crc16_tab = 0x4000
 
 ; uint16_t crc16(uint16_t crc, const void *p, uint16_t n)
 _crc16:

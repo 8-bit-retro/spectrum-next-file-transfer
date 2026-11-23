@@ -3,8 +3,9 @@
  * Protocol: docs/protocol.md (source of truth). All multi-byte integers little-endian.
  *
  * Memory map (phase 5), CPU view:
- *   0x4000-0x5106  tx_frame (ULA screen memory; the ULA display is off)
- *   0x5200-0x53FF  CRC-16 tables (built by crc16_init)
+ *   0x4000-0x41FF  CRC-16 tables (built by crc16_init)   ULA screen memory: the ULA display is off,
+ *   0x4200-0x5306  tx_frame                                and slot 2 never changes, so this counts
+ *   0x5310-0x57DF  ui.c buffers (U_* below)                as main RAM (t_put strings may live here)
  *   0x5800-0x5AFF  temporary stack for M_P3DOS calls (TEMP_SP)
  *   0x5C00-        system variables (ROM IM1 handler: FRAMES)
  *   0x6000-0x7FFF  MMU slot 3: our "work page" (layout below). The pane store pages and page 11
@@ -78,7 +79,16 @@
 /* ---- fixed addresses ---- */
 #define TEMP_SP     0x5B00
 #define WORK        0x6000
-#define TX_FRAME    0x4000               /* 5 + MAX_PAYLOAD + 2 = 4359 bytes */
+#define TX_FRAME    0x4200               /* 5 + MAX_PAYLOAD + 2 = 4359 bytes, to 0x5306 */
+/* ui.c buffers moved out of BSS to give the stack room (0.7 had grown BSS to ~0xFBC7, leaving ~900 bytes).
+ * Not zeroed by the CRT: main() clears U_START..U_END before anything else runs. */
+#define U_START     0x5310
+#define U_PANES     0x5310               /* struct pane[2] (<= 544) */
+#define U_ENT       0x5530               /* struct ent (<= 272) */
+#define U_EDIT      0x5640               /* 256 */
+#define U_MSG       0x5740               /* 80 */
+#define U_ASK       0x5790               /* 80 */
+#define U_END       0x57E0
 #define RX_FRAME    0x6000               /* 4 + MAX_PAYLOAD + 2 = 4358 bytes */
 #define W_HPATH     0x7110               /* 4 x 256: open handle paths */
 #define W_PATH_A    0x7510
@@ -113,7 +123,7 @@ uint32_t uart_set_baud(uint32_t baud);       /* main.c: sets the prescaler, retu
 uint32_t uart_baud_round(uint32_t baud);     /* the rate uart_set_baud(baud) would produce */
 
 /* ---- crc.asm / crc32 in rpc.c ---- */
-void crc16_init(void);                        /* builds the table at 0x5200-0x53FF; call before crc16 */
+void crc16_init(void);                        /* builds the table at 0x4000-0x41FF; call before crc16 */
 uint16_t crc16(uint16_t crc, const void *p, uint16_t n);
 uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n);
 

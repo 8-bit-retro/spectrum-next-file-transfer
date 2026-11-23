@@ -23,7 +23,7 @@ $src = Join-Path $root 'src'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Force $out | Out-Null
 
-$sources = @('main.c', 'tile.c', 'kbd.c', 'mem.c', 'ui.c', 'upcall.c', 'proto.c', 'rpc.c', 'fs.c', 'esp.c', 'cfg.c', 'prof.c', 'uart.asm', 'crc.asm') |
+$sources = @('main.c', 'tile.c', 'kbd.c', 'mem.c', 'ui.c', 'upcall.c', 'proto.c', 'rpc.c', 'fs.c', 'esp.c', 'cfg.c', 'prof.c', 'uart.asm', 'crc.asm', 'divulong.asm') |
     ForEach-Object { Join-Path $src $_ }
 
 $log = Join-Path $out 'build.log'

@@ -257,11 +257,19 @@ pacing tuning at each stable rate (checkpoint 2).
    current rate shows "Link speed unchanged"; request-window `ui_poll` time is moved out of `work` (`proto_exclude`).
 6. `BaudSettle` left at 3 s — still a watch item for checkpoint 2a.
 
-**Memory correction (0.8):** earlier "BSS end" figures here were `__BSS_head`, not the end. Real end of code+data+BSS
-(`__BSS_END_tail`): 0.7 = 0xFBC7 (≈ 900 B stack below 0xFF58); 0.8 first build = 0xFCF0 (616 B — the 256-aligned CRC
-table had slipped over a page boundary). Fix: the CRC-16 tables are now built at start-up by `crc16_init` in unused ULA
-screen memory (0x5200–0x53FF; generator checked against the old table, and `main` still self-tests 0x29B1).
-**0.8: code end 0xE633, BSS end 0xFA23 → ≈ 1.3 KB stack.**
+**0.7/0.8 never reached the ESP (fixed 2026-11-23, verified on hardware: connects at 115200).** "ESP not responding"
+on every start, even after a cold boot; 0.6 fine. A diagnostic build showed the UART set to 9 961 472 baud. Cause: **z88dk
+v26997 links `__divulong` from `libsrc/l/xcc` (sdcccall(1): dividend in DE:HL, divisor on the stack), while our code is
+sdcccall(0) (both on the stack)**, so every u32 division was wrong unless DE:HL happened to hold the dividend. 0.6's
+`clk / baud` was lucky; 0.7's rounded `(clk + baud/2) / baud` was not. Fix: `next/src/divulong.asm` (copy of
+`l/sdcc/__divulong.asm`) overrides it. **After every build check that `__code_l_xcc_size` is 0 in `NXFT.map`**; if another
+helper starts coming from `l/xcc`, override it the same way. (Ruled out on the way: ESP left at another rate, stack overflow
+— measured: ~140 B of stack used at start-up.)
+
+**Memory (0.8):** the end of code+data+BSS is `__BSS_END_tail` in `NXFT.map` (0.6 = 0xF433; 0.7 = 0xFBC7, ≈ 900 B of
+stack below 0xFF58 — the "0xF1C3" quoted for 0.7 above was `__BSS_head`). 0.8 frees main RAM by using the unused ULA screen
+memory: CRC-16 tables built by `crc16_init` at 0x4000–0x41FF, `tx_frame` at 0x4200–0x5306, ui.c's `panes`, `e`, `edit`,
+`msg`, `ask` at 0x5310–0x57DF (`U_*` in `nxft.h`, zeroed in `main`). **0.8: BSS end 0xF54A → ≈ 2.5 KB stack.**
 
 **Hardware checkpoint 2a (next):** deploy 0.8 (copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX`, quit, run) → reconnect → read the ladder
 result in the app log → 1 MiB PC→Next→PC with SHA-256 compare, `perf.log` per rate → X on the Next cancels a running job. If 2 Mbaud fails, use *Max baud* in Settings to test each

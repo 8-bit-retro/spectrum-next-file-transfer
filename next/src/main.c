@@ -326,6 +326,7 @@ int main(void)
     uint8_t saved_turbo = reg_read(0x07) & 3;
     uint16_t old_alert;
 
+    memset((void *)U_START, 0, U_END - U_START);
     reg_write(0x07, 3);   /* 28 MHz */
     __asm
         ei

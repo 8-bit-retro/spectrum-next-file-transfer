@@ -166,8 +166,9 @@ by the PC.
 
 Main RAM is full, so the Next app pages 8 KB banks in with `IDE_BANK` (10 pages: work, save, 4 per pane).
 Slot 3 (0x6000) normally holds the work page with the receive buffer. The tilemap and font sit in page 11
-(BASIC's contents are saved at start-up and restored on exit). The CRC-16 tables are built at start-up in
-unused ULA screen memory (0x5200–0x53FF). Stack is about 1.3 KB (0xFA23–0xFF58), so recursion is
+(BASIC's contents are saved at start-up and restored on exit). The unused ULA screen memory (slot 2, never remapped)
+holds the CRC-16 tables (0x4000), `tx_frame` (0x4200) and the larger UI buffers (0x5310–0x57DF). Stack is about
+2.5 KB (0xF54A–0xFF58), so recursion is
 avoided (recursive delete is iterative with one directory handle open).
 
 ## 4. Languages, tools and dependencies
@@ -179,7 +180,7 @@ avoided (recursive delete is iterative with one directory handle open).
 | MVVM | CommunityToolkit.Mvvm 8.4.2 | the only runtime NuGet dependency |
 | Tests | xUnit 2.9.3, Microsoft.NET.Test.Sdk 17.14.1, coverlet | |
 | Warnings | `TreatWarningsAsErrors` in `pc/Directory.Build.props` | |
-| Next toolchain | z88dk (v26997, 2026-11-11) in `C:\z88dk`, SDCC, `zcc +zxn`, C plus Z80 asm | Windows Smart App Control must be off or it blocks the z88dk binaries |
+| Next toolchain | z88dk (v26997, 2026-11-11) in `C:\z88dk`, SDCC, `zcc +zxn`, C plus Z80 asm | Windows Smart App Control must be off or it blocks the z88dk binaries. This build links `__divulong` from the sdcccall(1) `l/xcc` runtime; `next/src/divulong.asm` overrides it (check `__code_l_xcc_size` = 0 in the map) |
 | Emulator (optional) | CSpect 4.5.1 | Checks rendering and keys only: its esxDOS file calls and ESP emulation are too limited for transfers |
 | Target hardware | Spectrum Next KS1/KS2/KS3, core 3.03.x, ESP-01 AT firmware 1.2.0.0 | AT firmware must support `UDP broadcast` and `CIPMODE`; `AT+UART_CUR` is needed for the planned baud increase |
 | State | `%APPDATA%\NXFT\settings.json` (PC), `/SYS/NXFT.CFG` (Next) | |
@@ -216,8 +217,8 @@ avoided (recursive delete is iterative with one directory handle open).
 - Free space reads as 0 (`F_GETFREE` with a drive letter).
 - No source timestamps applied to files created on the Next yet (no esxDOS call used).
 - Delete on the Next is permanent and recursive delete shows no progress on the PC until finished.
-- Main RAM is full: about 1.3 KB of stack, strings given to the tilemap routines must be in main RAM,
-  and code, data and BSS end at 0xFA23 (`__BSS_END_tail` in `next/build/NXFT.map`; the stack grows down from 0xFF58).
+- Main RAM is full: about 2.5 KB of stack, strings given to the tilemap routines must be in main RAM or slot 2,
+  and code, data and BSS end at 0xF54A (`__BSS_END_tail` in `next/build/NXFT.map`; the stack grows down from 0xFF58).
 - The Next runs at 28 MHz for the life of the app; `nextreg 0x07` is restored on every exit path.
 - No mouse, no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
 

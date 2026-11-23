@@ -50,15 +50,15 @@ struct pane {
 uint8_t link_up;
 struct stats stats;
 
-static struct pane panes[2];
+static struct pane __at(U_PANES) panes[2];
 static uint8_t active;
-static struct ent e;
+static struct ent __at(U_ENT) e;
 static uint8_t dirty = D_ALL;
 static uint8_t quit;
 
 static char link_text[40];
 static char pc_text[40];
-static char msg[80];
+static char __at(U_MSG) msg[80];
 static uint8_t msg_colour;
 
 static uint8_t policy = 2;      /* JOB conflict: 1 overwrite, 2 skip, 3 keep both */
@@ -66,8 +66,12 @@ static uint8_t policy = 2;      /* JOB conflict: 1 overwrite, 2 skip, 3 keep bot
 static uint8_t prompt;
 static const char *prompt_label;
 static void (*prompt_ok)(void);
-static char edit[256];
-static char ask[80];            /* yes/no question */
+static char __at(U_EDIT) edit[256];
+static char __at(U_ASK) ask[80];   /* yes/no question */
+
+/* The U_* areas in nxft.h are sized for these. */
+typedef char u_panes_fit[(sizeof panes <= U_ENT - U_PANES) ? 1 : -1];
+typedef char u_ent_fit[(sizeof e <= U_EDIT - U_ENT) ? 1 : -1];
 static uint8_t edit_len, edit_max;
 
 static uint16_t job_id;
