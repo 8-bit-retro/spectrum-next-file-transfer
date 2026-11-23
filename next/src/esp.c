@@ -1,6 +1,7 @@
 /*
  * NXFT - ESP8266 AT command layer: probe, discovery (UDP), TCP connect, transparent mode.
- * Protocol sections 1.1 and 1.2. The UART runs at 115200 in phase 4.
+ * Protocol sections 1.1, 1.2 and 5. Every session starts at 115200; esp_set_baud() changes the rate on request
+ * and esp_disconnect() always puts the ESP back to 115200.
  */
 #include <string.h>
 #include "nxft.h"
@@ -12,6 +13,8 @@
 
 char esp_version[33];
 uint8_t esp_ip[4];
+uint32_t link_baud = 115200;           /* nominal (ladder) rate the PC knows */
+static uint32_t esp_baud = 115200;     /* rate the UART actually runs at (clk / prescaler) */
 
 static char __at(W_LINE) line[96];
 static uint8_t __at(W_IPD) ipd_buf[300];
@@ -169,12 +172,69 @@ static uint8_t probe(void)
     return 0;
 }
 
+static char *at_uart(char *cmd, uint32_t rate)
+{
+    char *p = str_cpy(cmd, "AT+UART_CUR=");
+    p = fmt_u32(p, rate);
+    return str_cpy(p, ",8,1,0,0");
+}
+
+static uint8_t enter_transparent(void)
+{
+    return esp_cmd_ex("AT+CIPSEND", 2 * FPS, 1) == R_PROMPT;
+}
+
+uint8_t esp_baud_valid(uint32_t baud)
+{
+    return baud == 115200UL || baud == 230400UL || baud == 460800UL || baud == 921600UL || baud == 2000000UL;
+}
+
+/*
+ * Protocol section 5 steps 2-3. The ESP is told the rate the Next's divider really produces (933333, not
+ * 921600), so both ends agree to within the ESP's own divider error. On any failure both ends go back to the
+ * old rate. Returns 0 only if the ESP is lost; link_baud says which rate is in force afterwards.
+ */
+uint8_t esp_set_baud(uint32_t want)
+{
+    char cmd[40];
+    uint32_t old = link_baud, old_actual = esp_baud, actual = uart_baud_round(want);
+
+    if (actual == esp_baud) {
+        link_baud = want;
+        return 1;
+    }
+    leave_transparent();
+    at_uart(cmd, actual);
+    if (esp_cmd(cmd, FPS) == R_OK) {      /* the OK still comes back at the old rate */
+        esp_baud = uart_set_baud(want);
+        if (probe()) {
+            link_baud = want;
+            return enter_transparent();
+        }
+    }
+    /* No answer at the new rate: go back, and if the ESP did switch after all, tell it blind. */
+    esp_baud = uart_set_baud(old);
+    if (!probe()) {
+        uart_set_baud(want);
+        at_uart(cmd, old_actual);
+        uart_flush();
+        send_str(cmd);
+        send_str("\r\n");
+        wait_frames(FPS / 5);
+        esp_baud = uart_set_baud(old);
+        if (!probe())
+            return 0;
+    }
+    return enter_transparent();
+}
+
 uint8_t esp_init(void)
 {
     static char cifsr[48];
     char *q;
 
-    uart_set_baud(115200);
+    esp_baud = uart_set_baud(115200);
+    link_baud = 115200;
     uart_flush();
 
     if (!probe()) {
@@ -272,7 +332,16 @@ uint8_t esp_connect(const uint8_t *ip, uint16_t port)
 
 void esp_disconnect(void)
 {
+    char cmd[40];
+
     leave_transparent();
+    if (esp_baud != uart_baud_round(115200)) {
+        at_uart(cmd, uart_baud_round(115200));
+        esp_cmd(cmd, FPS);
+        esp_baud = uart_set_baud(115200);
+        probe();
+    }
+    link_baud = 115200;
     esp_cmd("AT+CIPCLOSE", FPS);
     esp_cmd("AT+CIPMODE=0", FPS);
 }

@@ -9,6 +9,7 @@ Wi-Fi file transfer between a Windows PC and a ZX Spectrum Next (KS1/KS2/KS3) vi
 
 Both speak one protocol: [docs/protocol.md](docs/protocol.md). Plan: [docs/plan.md](docs/plan.md).
 Progress and handover notes: [docs/status.md](docs/status.md).
+Documentation: [user manual](docs/user-manual.md) (for Next owners), [architecture](docs/architecture.md) (for developers).
 
 ## Layout
 
@@ -77,4 +78,4 @@ port=2350
 drives=CD           only offer these drives; probing an unmapped letter hangs NextZXOS
 ```
 
-CAPS SHIFT + SPACE quits.
+BREAK (then Y) quits.

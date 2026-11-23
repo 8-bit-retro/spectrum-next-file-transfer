@@ -23,6 +23,7 @@ static struct handle handles[MAX_HANDLES];
 static uint8_t last_seq;
 static uint8_t have_last;
 static uint16_t chunk_size = 2048;
+uint32_t rpc_baud;
 
 static const uint8_t *rp;     /* request payload read pointer */
 static const uint8_t *rend;   /* end of request payload */
@@ -243,6 +244,9 @@ uint8_t rpc_dispatch(void)
         memcpy(&out[len], path_a, n);
         len += n;
         out[len++] = reg_read(0x00);      /* machine id */
+        *(uint32_t *)&out[len] = link_baud;   /* phase 6 trailer: current and stored rate */
+        *(uint32_t *)&out[len + 4] = cfg_baud;
+        len += 8;
         scr_event("PC connected (HELLO)");
         break;
 
@@ -478,8 +482,16 @@ uint8_t rpc_dispatch(void)
     }
 
     case MT_SETBAUD:
-        err = E_UNSUPPORTED;
-        msg = "Baud change not implemented yet";
+        v = get_u32();
+        if (bad)
+            break;
+        if (!esp_baud_valid(v)) {
+            err = E_UNSUPPORTED;
+            msg = "Unsupported rate";
+            break;
+        }
+        rpc_baud = v;                     /* main.c switches after this OK has been sent */
+        result = RPC_SETBAUD;
         break;
 
     default:

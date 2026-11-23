@@ -1,0 +1,153 @@
+# NXFT User Manual
+
+NXFT copies files between your Windows PC and your ZX Spectrum Next over Wi-Fi. You work from either
+machine: the PC shows two panes (your PC on the left, your Next on the right) and the Next shows the same
+on its own screen.
+
+> Status: the transfer features below are working on real hardware. Items marked **(planned)** are not
+> built yet. This manual is updated as each stage is finished.
+
+## 1. What you need
+
+- A ZX Spectrum Next with its Wi-Fi module (ESP-01) fitted and **already connected to your Wi-Fi** through
+  the normal NextZXOS Wi-Fi setup. (NXFT does not set up Wi-Fi for you.)
+- A Windows PC on the **same home network** (same router) as the Next.
+- Your router must be **2.4 GHz**. The Next's Wi-Fi module cannot use 5 GHz.
+- An SD card in the Next with room for the NXFT program (about 40 KB).
+
+## 2. One-off set-up
+
+### On the PC
+
+1. Start **NextTransfer.exe**. *(A single-file installer is planned; for now it is run from the build folder.)*
+2. If Windows Firewall asks whether to allow it, choose **Private networks** and allow. Without this the
+   Next cannot find the PC.
+
+### On the Next
+
+1. Copy **NXFT.NEX** to the SD card, for example into a folder called `NXFT` on the removable card (D:).
+2. From then on you can update it from the PC app itself by copying the new file over the old one.
+
+## 3. Starting a session
+
+1. Start NXFT on the PC. The right-hand pane says *Waiting for a Next on TCP 2350*.
+2. On the Next, open the browser (or NextZXOS menu), find **NXFT.NEX** and run it.
+3. The Next finds the PC by itself and connects. The right-hand pane on the PC fills with the Next's
+   drives, and the Next's screen shows its own two panes.
+
+If the Next cannot find the PC, press **P** on the Next and type the PC's IP address. NXFT remembers it.
+
+**To quit on the Next, press BREAK and then Y.**
+
+## 4. Using the PC app
+
+The left pane is your PC, the right pane is the Next.
+
+| To do this | Do this |
+|---|---|
+| Open a folder or drive | Double-click it, or select it and press Enter |
+| Go up a level | Backspace, or click a folder name in the path bar above the list |
+| Type a path | Click the empty part of the path bar, type, press Enter (Esc cancels) |
+| Switch pane | Tab, or click in the other pane |
+| Select several files | Ctrl+click, Shift+click, drag a box round them, or Ctrl+A for all |
+| **Copy** to the other pane | Select, then press **F5** (or drag across) |
+| **Move** to the other pane | Select, then press **F6** (or hold Shift while dragging) |
+| New folder | **F7** |
+| Rename | **F2** |
+| Delete | **Del** |
+| Refresh | Ctrl+R |
+| Quit | F10 |
+
+Good to know:
+
+- You can also **drag files from Windows Explorer** onto either pane.
+- The **transfer queue** at the bottom shows progress, speed and a Cancel button for each job.
+- If a file already exists at the destination you are asked whether to overwrite, skip or keep both.
+  Tick *Apply to all* to answer once for the whole job.
+- **Deleting on the PC** goes to the Recycle Bin. **Deleting on the Next is permanent.** The Next has no
+  Recycle Bin, so the confirmation defaults to Cancel.
+- Copying a whole drive makes a folder called `Next_C` (or `PC_C`) at the destination.
+- Files over 4 GB cannot go to the Next (its SD card format cannot hold them). They are skipped with a warning.
+- File names are adjusted for the Next where needed: characters it cannot store become `_`.
+- The gear button opens **Settings**: connection port, light/dark theme, and whether hidden and system
+  files are shown.
+
+## 5. Using the Next
+
+The Next screen shows two panes: the Next's own drives on one side and the PC's on the other. A key bar
+at the bottom reminds you of the commands.
+
+| Key | Action |
+|---|---|
+| Arrow keys | Move the cursor |
+| Left / Right | Switch pane |
+| SYMBOL SHIFT + arrows | Page up / top / end |
+| ENTER | Open the folder or drive |
+| DELETE | Go up to the parent folder |
+| SPACE | Select or unselect the file under the cursor |
+| A | Select all / none |
+| **C** | **Copy** the selection to the other pane |
+| **M** | **Move** the selection to the other pane |
+| R | Rename |
+| K | New folder |
+| D | Delete (asks Y/N). Permanent on the Next, Recycle Bin on the PC |
+| F | Refresh |
+| O | Choose what happens if a file already exists: skip / overwrite / keep both |
+| X | Cancel the running transfer |
+| P | Type the PC's IP address by hand |
+| BREAK | Quit (asks Y/N) |
+
+The title bar shows the connection state. Transfers started on the Next are actually carried out by the
+PC, so the PC app must be running. Progress appears on both screens, and both panes refresh when the
+job ends.
+
+Mouse support on the Next is **(planned)**.
+
+## 6. How long will it take?
+
+At the Wi-Fi module's standard speed (115,200 baud) the link moves about **9 KB per second**. From
+version 0.7 NXFT raises the speed by itself when you connect (the PC app log shows *Negotiating link
+speed…* and the rate it settled on, up to 2,000,000 baud) and steps down again if the link becomes
+unreliable. At 115,200 baud:
+
+| Size | Time |
+|---|---|
+| 100 KB | 11 seconds |
+| 1 MB | 2 minutes |
+| 10 MB | 20 minutes |
+
+At the standard speed this is a limit of the Next's Wi-Fi module, not your network. The fastest rate the
+module and cabling handle cleanly is found automatically and remembered (`baud=` in `NXFT.CFG`); if a high
+rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). The settings
+take effect on the next connection, and the current rate is shown in the connection statistics
+of the PC window. Large transfers are best left running. You can keep using the PC while they run.
+
+## 7. Settings file on the Next (optional)
+
+NXFT saves what it learns in a small text file, `NXFT.CFG`, in the `SYS` folder of the Next's SD card.
+You rarely need to touch it. Each line is optional:
+
+```
+ip=192.168.1.10     the PC's address, if automatic finding fails
+port=2350
+drives=CD           only offer these drive letters
+baud=921600         last link speed the PC confirmed (written by NXFT)
+```
+
+If the Next freezes when NXFT starts, set `drives=CD` (or whichever letters you really use) so that it
+does not probe floppy-style drive letters that do not exist.
+
+## 8. Troubleshooting
+
+| Symptom | Try |
+|---|---|
+| PC says "Waiting for a Next" and the Next cannot connect | Check Windows Firewall allowed the app on private networks. Check both are on the same router. Press **P** on the Next and enter the PC's IP. |
+| Next shows a Wi-Fi error at start-up | Set up Wi-Fi in NextZXOS first, then run NXFT again. |
+| "Link lost" | The PC app was closed or Wi-Fi dropped. Start the PC app again. The Next reconnects by itself. |
+| Next freezes at start-up | Add `drives=CD` to `NXFT.CFG` (section 7). |
+| Free space shows 0 on a Next drive | Known limitation. Transfers still work. |
+| Copied files show today's date instead of the original | Known limitation: original file dates are not yet carried across on every route. |
+| Transfer seems stuck | Large files take minutes (section 6). Look at the speed in the transfer queue. Press **X** on the Next, or Cancel on the PC, to stop. |
+
+PC log lines and a timing report for each transfer are kept in `%APPDATA%\NXFT\perf.log`. Include it if
+you report a problem.

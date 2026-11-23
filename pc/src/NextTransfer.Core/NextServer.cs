@@ -26,6 +26,17 @@ public sealed class NextConnection : IAsyncDisposable
     public NextFileSystem FileSystem { get; }
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Idle PING interval while a job is running. Not zero: the Next's X key (CANCEL) is an upcall and only travels as a PING reply.</summary>
+    public TimeSpan BusyPollInterval { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Minimum gap between running-state STATUS notices; the final (non-running) one is always sent.</summary>
+    public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Set by the app while a job involving the Next runs, to keep idle PINGs out of the transfer.</summary>
+    public volatile bool JobRunning;
+
+    private long _lastStatusAt;
+
     public static async Task<NextConnection> HandshakeAsync(TcpClient client, int chunkSize, CancellationToken ct)
     {
         client.NoDelay = true;
@@ -37,6 +48,8 @@ public sealed class NextConnection : IAsyncDisposable
             if (info.Version != ProtocolConstants.Version)
                 throw new ProtocolException(ErrorCode.Unsupported, $"Next speaks protocol v{info.Version}; this app speaks v{ProtocolConstants.Version}.");
             link.ChunkSize = Math.Clamp((int)info.ChunkSize, 256, ProtocolConstants.MaxChunkSize);
+            if (info.SupportsBaud)
+                link.Baud = (int)info.CurrentBaud;
             return new NextConnection(client, link, info);
         }
         catch
@@ -56,7 +69,7 @@ public sealed class NextConnection : IAsyncDisposable
                 try
                 {
                     await Task.Delay(PollInterval, _cts.Token);
-                    if (Link.IdleTime >= PollInterval)
+                    if (Link.IdleTime >= (JobRunning ? BusyPollInterval : PollInterval))
                     {
                         // Drain all queued upcalls back-to-back.
                         while (await Link.PollAsync(_cts.Token)) { }
@@ -72,6 +85,14 @@ public sealed class NextConnection : IAsyncDisposable
     /// <summary>Sends a progress notice; failures are ignored (purely cosmetic on the Next).</summary>
     public async Task SendStatusAsync(StatusNotice notice, CancellationToken ct = default)
     {
+        if (notice.State == JobStatusState.Running)
+        {
+            var now = Environment.TickCount64;
+            var last = Interlocked.Read(ref _lastStatusAt);
+            if (last != 0 && now - last < (long)StatusInterval.TotalMilliseconds)
+                return;
+            Interlocked.Exchange(ref _lastStatusAt, now);
+        }
         try { await Link.RequestAsync(MessageType.Status, Messages.EncodeStatus(notice), ct); }
         catch (ProtocolException) { }
     }
@@ -90,22 +111,32 @@ public sealed class NextConnection : IAsyncDisposable
         }
     }
 
-    public async Task<bool> SetBaudAsync(int baud, CancellationToken ct = default)
+    /// <summary>
+    /// Climbs the baud ladder (protocol §5): the Next's stored rate first, then upwards from the current rate until the first
+    /// failure or <paramref name="maxBaud"/>. Returns the rate in use afterwards. Does nothing if the Next has no baud support.
+    /// </summary>
+    public async Task<int> NegotiateBaudAsync(int maxBaud, Action<string>? log = null, CancellationToken ct = default)
     {
-        await Link.RequestAsync(MessageType.SetBaud, Messages.EncodeU32((uint)baud), ct);
-        Link.Baud = baud;
-        await Task.Delay(TimeSpan.FromSeconds(3), ct);
-        var probe = new byte[4096];
-        Random.Shared.NextBytes(probe);
-        try
+        if (!Info.SupportsBaud)
+            return Link.Baud;
+
+        var stored = (int)Info.StoredBaud;
+        if (stored > Link.Baud && stored <= maxBaud && ProtocolConstants.BaudLadder.Contains(stored))
         {
-            var echo = await Link.RequestAsync(MessageType.Echo, probe, ct);
-            return echo.Payload.Span.SequenceEqual(probe);
+            var result = await Link.ChangeBaudAsync(stored, ct);
+            log?.Invoke($"Stored link speed {stored:N0} baud: {result}.");
+            if (result == BaudResult.Ok || result == BaudResult.Rejected)
+                return Link.Baud;
         }
-        catch (LinkException)
+
+        while (NextLink.RungAbove(Link.Baud) is var rung && rung != 0 && rung <= maxBaud)
         {
-            return false;
+            var result = await Link.ChangeBaudAsync(rung, ct);
+            log?.Invoke($"{rung:N0} baud: {result}.");
+            if (result != BaudResult.Ok)
+                break;
         }
+        return Link.Baud;
     }
 
     public async ValueTask DisposeAsync()
@@ -141,6 +172,12 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
     private NextConnection? _current;
 
     public int ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
+
+    /// <summary>Highest UART rate the ladder may climb to; 0 or less disables negotiation (stays at the Next's start-up rate).</summary>
+    public int MaxBaud { get; set; } = ProtocolConstants.BaudLadder[^1];
+
+    /// <summary>Applied to each new link after the handshake (tests shorten the baud settle and revert delays here).</summary>
+    public Action<NextLink>? ConfigureLink { get; set; }
     public int TcpPort { get; private set; } = tcpPort;
     public int DiscoveryPort { get; private set; } = discoveryPort;
     public NextConnection? Current => _current;
@@ -193,8 +230,16 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                     timeout.CancelAfter(TimeSpan.FromSeconds(15));
                     var connection = await NextConnection.HandshakeAsync(client, ChunkSize, timeout.Token);
+                    ConfigureLink?.Invoke(connection.Link);
                     await ReplaceCurrentAsync(connection);
                     connection.Link.Faulted += (_, ex) => _ = DropAsync(connection, ex.Message);
+                    connection.Link.Log += (_, line) => Log?.Invoke(this, line);
+                    if (MaxBaud > ProtocolConstants.BaudLadder[0] && connection.Info.SupportsBaud)
+                    {
+                        Log?.Invoke(this, "Negotiating link speed…");
+                        var rate = await connection.NegotiateBaudAsync(MaxBaud, line => Log?.Invoke(this, line), _cts.Token);
+                        Log?.Invoke(this, $"Link speed: {rate:N0} baud.");
+                    }
                     Connected?.Invoke(this, connection);
                     connection.StartPolling();
                     Log?.Invoke(this, $"Next connected: {connection.Info.AppVersion}, core {connection.Info.CoreVersion}, chunk {connection.Link.ChunkSize}.");

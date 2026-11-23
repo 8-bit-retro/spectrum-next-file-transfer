@@ -25,6 +25,24 @@ public sealed class SimulatorOptions
 
     /// <summary>Time the simulated ESP needs to come back after SET_BAUD (real hardware: ~2.5 s).</summary>
     public TimeSpan BaudSwitchDelay { get; set; } = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>Highest rate the simulated link survives; above it every inbound frame is dropped until <see cref="RevertAfter"/>. 0 = no limit.</summary>
+    public int MaxBaud { get; set; }
+
+    /// <summary>The Next's own revert timer: with no valid frame this long after a switch it returns to the previous rate (real: 6 s).</summary>
+    public TimeSpan RevertAfter { get; set; } = TimeSpan.FromSeconds(6);
+
+    /// <summary>The rate the simulated Next reports as stored in NXFT.CFG (HELLO trailer); 0 = none.</summary>
+    public int StoredBaud { get; set; }
+
+    /// <summary>Probability that an inbound frame is dropped when the link is above <see cref="DegradeAbove"/> (simulates marginal rates).</summary>
+    public double DegradedDrop { get; set; }
+
+    /// <summary>Rate above which <see cref="DegradedDrop"/> applies; 0 = never.</summary>
+    public int DegradeAbove { get; set; }
+
+    /// <summary>Omit the HELLO baud trailer, like a Next build older than 0.7.</summary>
+    public bool NoBaudSupport { get; set; }
 }
 
 /// <summary>
@@ -45,6 +63,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     private PendingUpcall? _inFlight;
     private double _wireDebtMs;
     private long _wireClockMs;
+    private int _previousBaud;
+    private long _revertAtMs = -1;   // _clock time at which a broken link reverts; -1 = link healthy
 
     public string Root { get; } = Path.GetFullPath(root);
     public int Baud { get; private set; } = (options ?? new SimulatorOptions()).Baud;
@@ -103,6 +123,21 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
 
     private async Task<bool> HandleFrameAsync(Frame frame, CancellationToken ct)
     {
+        if (_revertAtMs >= 0)
+        {
+            if (_clock.ElapsedMilliseconds < _revertAtMs)
+                return true; // the rate is beyond what the line carries: nothing arrives intact
+            Baud = _previousBaud;
+            _revertAtMs = -1;
+            Log?.Invoke(this, $"No valid frame; reverted to {Baud}.");
+        }
+        else if (_options.DegradeAbove > 0 && Baud > _options.DegradeAbove && _random.NextDouble() < _options.DegradedDrop)
+        {
+            await SendAsync(FrameEncoder.Encode(MessageType.Nak, 0, []), ct, faults: false);
+            NaksSent++;
+            return true;
+        }
+
         // Reply from the PC to an upcall we delivered.
         if (_inFlight is { } inFlight && (frame.Type == inFlight.Type.ResponseOf() || frame.Type == MessageType.Error))
         {
@@ -139,7 +174,14 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
         {
             case MessageType.SetBaud when reply[1] != (byte)MessageType.Error:
                 await Task.Delay(_options.BaudSwitchDelay, ct);
-                Baud = (int)Messages.DecodeU32(frame.Payload.Span);
+                var target = (int)Messages.DecodeU32(frame.Payload.Span);
+                if (target != Baud) // a retried SET_BAUD must not overwrite the rate to revert to
+                {
+                    _previousBaud = Baud;
+                    Baud = target;
+                    if (_options.MaxBaud > 0 && Baud > _options.MaxBaud)
+                        _revertAtMs = _clock.ElapsedMilliseconds + (long)_options.RevertAfter.TotalMilliseconds;
+                }
                 Log?.Invoke(this, $"Baud now {Baud}.");
                 break;
             case MessageType.Bye:
@@ -177,7 +219,10 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                 var hello = Messages.DecodeHello(p);
                 CloseAllHandles();
                 var chunk = (ushort)Math.Min(hello.ChunkSize, _options.ChunkSize);
-                return Messages.EncodeHelloResponse(new HelloResponse(ProtocolConstants.Version, chunk, ProtocolConstants.MaxPayload, "NXFT-SIM 0.1", "3.02.00", 0xFA));
+                var hello0 = new HelloResponse(ProtocolConstants.Version, chunk, ProtocolConstants.MaxPayload, "NXFT-SIM 0.1", "3.02.00", 0xFA);
+                return Messages.EncodeHelloResponse(_options.NoBaudSupport
+                    ? hello0
+                    : hello0 with { CurrentBaud = (uint)(Baud > 0 ? Baud : 115200), StoredBaud = (uint)_options.StoredBaud });
             }
 
             case MessageType.Ping:
@@ -329,6 +374,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
 
             case MessageType.SetBaud:
             {
+                if (_options.NoBaudSupport)
+                    throw new ProtocolException(ErrorCode.Unsupported, "SET_BAUD not supported");
                 var baud = Messages.DecodeU32(p);
                 if (!ProtocolConstants.BaudLadder.Contains((int)baud))
                     throw new ProtocolException(ErrorCode.Unsupported, $"Unsupported rate {baud}");

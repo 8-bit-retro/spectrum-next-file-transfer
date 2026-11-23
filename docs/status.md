@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-23 (phase 6 checkpoint 1). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-23 (phase 6b/6c implemented, awaiting hardware checkpoint 2a). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-23 (phase 6 checkpoint 1). Branch: `feature/phase6-speed` 
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed (UART-bound at 115200); 6b next |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **In progress** — 6a done, checkpoint 1 passed; 6b/6c code complete (`NXFT.NEX 0.7`), **hardware checkpoint 2a pending**; 6d after |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -227,8 +227,28 @@ pacing tuning at each stable rate (checkpoint 2).
 - At higher rates the fixed ≈ 50 ms per request on the Next (gap ≈ 30 ms, ui ≈ 21 ms) will dominate. Hence
   "full render only in the request window" (6b) and larger chunks (6d).
 
-**Next — 6b:** Next `SET_BAUD` (protocol §5), `baud=` in NXFT.CFG, HELLO trailer, faster `uart_read`,
-render budget; plus the PING/STATUS suppression above.
+**6b + 6c implemented** (2026-11-23; PC 60/60 tests, `next/build.ps1` clean, code end 0xE600, BSS end 0xF1C3, ~3.4 KB stack). Not yet run on hardware.
+- **Next 0.7:** `uart_read` fast path (~67 T/byte; FRAMES timeout only in the slow path); `uart_set_baud` rounds the prescaler and
+  returns the actual rate (`uart_baud_round` previews it); `esp_set_baud` (leave transparent → `AT+UART_CUR=<actual>` → prescaler →
+  probe → `AT+CIPSEND`, with rollback and a blind "go back" if the ESP switched anyway); `esp_disconnect` returns the ESP to
+  115200; `MT_SETBAUD` validates the ladder and returns `RPC_SETBAUD`; HELLO trailer `curBaud`/`storedBaud`; revert timer (6 s,
+  disarmed by any valid frame); the rate is confirmed (saved as `baud=` in NXFT.CFG) by the first request that is not ECHO/SET_BAUD;
+  render budget (`hot` after OPEN_WRITE/WRITE/ECHO/SET_BAUD until the next SOF or 1 s; request-window `ui_poll` every ≥ 1/4 s).
+- **PC:** `HelloResponse` trailer; `NextLink.ChangeBaudAsync` (→ `BaudResult` Ok / Rejected / Failed, rollback without faulting) with
+  `BaudSettle` / `BaudRevertWait` / `BaudRecoveryWindow`; step-down (> 3 retried of the last 64 requests, above 115200) before the next
+  request, logged via `NextLink.Log`; `NextConnection.NegotiateBaudAsync` run by `NextServer` before `Connected` (log: "Negotiating link
+  speed…"); `AppSettings.MaxBaud` + Settings combo box; no idle PING faster than every 2 s while a job runs, STATUS ≤ 1/s (final always).
+- **Deviation from the plan:** idle PING is slowed to 2 s during a job rather than suppressed, because the Next's X key (CANCEL) is an
+  upcall and only travels as a PING reply.
+- **Simulator:** HELLO trailer; options `MaxBaud` (`--max-baud`), `StoredBaud` (`--stored-baud`), `RevertAfter`, `DegradeAbove` /
+  `DegradedDrop`, `NoBaudSupport`. Tests (+6): HELLO codec, ChangeBaud, old build rejected, ladder to cap, ladder stops at the first
+  failure, stored rate first, step-down. In the test rig the ladder is off unless `maxBaud` is given.
+
+**Hardware checkpoint 2a (next):** deploy 0.7 (copy `next/build/NXFT.nex` over `D:/NXFT/NXFT.NEX`, quit, run) → reconnect → read the ladder
+result in the app log → 1 MiB PC→Next→PC with SHA-256 compare, `perf.log` per rate. If 2 Mbaud fails, use *Max baud* in Settings to test each
+rung. Things to watch: the ESP accepting non-standard rates (933333 etc.), the 3 s settle against the Next's ≈ 2.3 s switch, CRC errors in the
+UART RX at ≥ 921600, and the title-bar/progress behaviour with the render budget. Then **6d**: chunk/pacing tuning (chunks > 4096 need
+`MaxPayload` changes) and a "re-probe" button.
 
 ## Environment notes
 

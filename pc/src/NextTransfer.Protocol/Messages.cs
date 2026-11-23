@@ -56,7 +56,12 @@ public sealed record DriveRecord(char Letter, DriveFlags Flags, uint TotalKiB, u
 
 public sealed record HelloRequest(byte Version, ushort ChunkSize);
 
-public sealed record HelloResponse(byte Version, ushort ChunkSize, ushort MaxPayload, string AppVersion, string CoreVersion, byte MachineId);
+/// <summary>HELLO reply. <paramref name="CurrentBaud"/> / <paramref name="StoredBaud"/> are the optional phase 6 trailer (0 = absent, i.e. no baud support).</summary>
+public sealed record HelloResponse(byte Version, ushort ChunkSize, ushort MaxPayload, string AppVersion, string CoreVersion, byte MachineId,
+    uint CurrentBaud = 0, uint StoredBaud = 0)
+{
+    public bool SupportsBaud => CurrentBaud != 0;
+}
 
 public sealed record ListPage(bool More, IReadOnlyList<DirEntry> Entries);
 
@@ -95,12 +100,16 @@ public static class Messages
     }
 
     public static byte[] EncodeHelloResponse(HelloResponse m) =>
-        new PayloadWriter().U8(m.Version).U16(m.ChunkSize).U16(m.MaxPayload).Str(m.AppVersion).Str(m.CoreVersion).U8(m.MachineId).ToArray();
+        EncodeHelloTrailer(new PayloadWriter().U8(m.Version).U16(m.ChunkSize).U16(m.MaxPayload).Str(m.AppVersion).Str(m.CoreVersion).U8(m.MachineId), m);
+
+    private static byte[] EncodeHelloTrailer(PayloadWriter w, HelloResponse m) =>
+        (m.CurrentBaud != 0 ? w.U32(m.CurrentBaud).U32(m.StoredBaud) : w).ToArray();
 
     public static HelloResponse DecodeHelloResponse(ReadOnlySpan<byte> p)
     {
         var r = new PayloadReader(p);
-        return new HelloResponse(r.U8(), r.U16(), r.U16(), r.Str(), r.Str(), r.U8());
+        var response = new HelloResponse(r.U8(), r.U16(), r.U16(), r.Str(), r.Str(), r.U8());
+        return r.Remaining >= 8 ? response with { CurrentBaud = r.U32(), StoredBaud = r.U32() } : response;
     }
 
     // --- DRIVES / PC_DRIVES ---

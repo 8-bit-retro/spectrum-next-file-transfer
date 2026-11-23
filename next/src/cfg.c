@@ -4,6 +4,7 @@
  *   ip=192.168.1.10     last known PC address, used when UDP discovery gets no reply
  *   port=2350
  *   drives=CDM          only these drive letters are offered (probing unmapped letters can hang)
+ *   baud=921600         last link rate the PC confirmed (written by NXFT, offered to the PC in HELLO)
  */
 #include <string.h>
 #include <arch/zxn/esxdos.h>
@@ -14,6 +15,8 @@ static const char *const cfg_paths[2] = { "/SYS/NXFT.CFG", "C:/SYS/NXFT.CFG" };
 static char cfg_ip[16];
 static char cfg_port[6];
 char cfg_drives[17];
+static char cfg_baud_text[9];
+uint32_t cfg_baud;
 
 uint8_t parse_ip(const char *s, uint8_t *ip)
 {
@@ -49,7 +52,8 @@ void cfg_read(void)
     uint16_t n;
     char *line, *next;
 
-    cfg_ip[0] = cfg_port[0] = cfg_drives[0] = 0;
+    cfg_ip[0] = cfg_port[0] = cfg_drives[0] = cfg_baud_text[0] = 0;
+    cfg_baud = 0;
     for (i = 0, h = 0xFF; i < 2 && h == 0xFF; ++i)
         h = esx_f_open(cfg_paths[i], ESX_MODE_R | ESX_MODE_OPEN_EXIST);
     if (h == 0xFF)
@@ -72,7 +76,13 @@ void cfg_read(void)
             copy_value(cfg_port, line + 5, sizeof cfg_port - 1);
         else if (strncmp(line, "drives=", 7) == 0)
             copy_value(cfg_drives, line + 7, sizeof cfg_drives - 1);
+        else if (strncmp(line, "baud=", 5) == 0)
+            copy_value(cfg_baud_text, line + 5, sizeof cfg_baud_text - 1);
     }
+    for (line = cfg_baud_text; *line >= '0' && *line <= '9'; ++line)
+        cfg_baud = cfg_baud * 10 + (uint32_t)(*line - '0');
+    if (!esp_baud_valid(cfg_baud))
+        cfg_baud = 0;
 }
 
 uint8_t cfg_load(uint8_t *ip, uint16_t *port)
@@ -90,7 +100,7 @@ uint8_t cfg_load(uint8_t *ip, uint16_t *port)
 
 void cfg_save(const uint8_t *ip, uint16_t port)
 {
-    char buf[64];
+    char buf[96];
     char *p;
     uint8_t h, i;
 
@@ -102,6 +112,11 @@ void cfg_save(const uint8_t *ip, uint16_t port)
     if (cfg_drives[0]) {
         p = str_cpy(p, "drives=");
         p = str_cpy(p, cfg_drives);
+        p = str_cpy(p, "\r\n");
+    }
+    if (cfg_baud) {
+        p = str_cpy(p, "baud=");
+        p = fmt_u32(p, cfg_baud);
         p = str_cpy(p, "\r\n");
     }
 

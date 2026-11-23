@@ -205,4 +205,20 @@ public class MessageTests
         Assert.Equal(status, Messages.DecodeStatus(sw));
         Assert.Equal(JobStatusState.Running, Messages.DecodeStatus(sw.AsSpan(0, sw.Length - 1)).State);
     }
+
+    [Fact]
+    public void HelloResponse_BaudTrailer_IsOptional()
+    {
+        var plain = new HelloResponse(1, 2048, 4352, "NXFT 0.6", "3.03.03", 10);
+        var decoded = Messages.DecodeHelloResponse(Messages.EncodeHelloResponse(plain));
+        Assert.Equal(plain, decoded);
+        Assert.False(decoded.SupportsBaud);
+
+        var withBaud = plain with { CurrentBaud = 115200, StoredBaud = 921600 };
+        var wire = Messages.EncodeHelloResponse(withBaud);
+        Assert.Equal(Messages.EncodeHelloResponse(plain).Length + 8, wire.Length);
+        decoded = Messages.DecodeHelloResponse(wire);
+        Assert.Equal(withBaud, decoded);
+        Assert.True(decoded.SupportsBaud);
+    }
 }

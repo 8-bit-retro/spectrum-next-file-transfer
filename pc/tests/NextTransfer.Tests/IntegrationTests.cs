@@ -22,9 +22,17 @@ public sealed class Rig : IAsyncDisposable
     public NextFileSystem Next => Connection.FileSystem;
     public UpcallDispatcher Dispatcher { get; private set; } = null!;
 
-    public static async Task<Rig> StartAsync(SimulatorOptions? options = null)
+    /// <param name="maxBaud">Ladder cap for the connection; 0 (default) skips negotiation so ordinary tests stay at the start-up rate.</param>
+    public static async Task<Rig> StartAsync(SimulatorOptions? options = null, int maxBaud = 0)
     {
         var rig = new Rig();
+        rig.Server.MaxBaud = maxBaud;
+        rig.Server.ConfigureLink = link =>
+        {
+            link.BaudSettle = TimeSpan.FromMilliseconds(300);
+            link.BaudRevertWait = TimeSpan.FromMilliseconds(100);
+            link.BaudRecoveryWindow = TimeSpan.FromSeconds(5);
+        };
         foreach (var d in new[] { "C", "D" })
             Directory.CreateDirectory(Path.Combine(rig.SimRoot, d));
 
@@ -394,12 +402,74 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task SetBaud_SwitchesAndEchoVerifies()
+    public async Task ChangeBaud_SwitchesAndEchoVerifies()
     {
         await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
-        var ok = await rig.Connection.SetBaudAsync(921600);
-        Assert.True(ok);
+        var result = await rig.Connection.Link.ChangeBaudAsync(921600);
+        Assert.Equal(BaudResult.Ok, result);
         Assert.Equal(921600, rig.Sim.Baud);
+        Assert.Equal(921600, rig.Connection.Link.Baud);
+    }
+
+    [Fact]
+    public async Task ChangeBaud_OldBuild_IsRejected_AndRateUnchanged()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200, NoBaudSupport = true }, maxBaud: 2_000_000);
+        Assert.False(rig.Connection.Info.SupportsBaud);
+        Assert.Equal(115200, rig.Connection.Link.Baud);
+        Assert.Equal(BaudResult.Rejected, await rig.Connection.Link.ChangeBaudAsync(230400));
+        Assert.Equal(115200, rig.Connection.Link.Baud);
+    }
+
+    [Fact]
+    public async Task Ladder_ClimbsToTheCap()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 }, maxBaud: 460800);
+        Assert.Equal(460800, rig.Connection.Link.Baud);
+        Assert.Equal(460800, rig.Sim.Baud);
+    }
+
+    [Fact]
+    public async Task Ladder_StopsAtTheFirstFailingRate_AndLinkStaysUsable()
+    {
+        var options = new SimulatorOptions { Baud = 115200, MaxBaud = 460800, RevertAfter = TimeSpan.FromSeconds(4) };
+        await using var rig = await Rig.StartAsync(options, maxBaud: 2_000_000);
+        Assert.Equal(460800, rig.Connection.Link.Baud);
+        Assert.Equal(460800, rig.Sim.Baud);
+        Assert.False(rig.Connection.Link.IsFaulted);
+
+        await File.WriteAllBytesAsync(rig.PcPath("after.bin"), Rig.RandomBytes(20_000, 11));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("after.bin")], rig.Next, "C:/");
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.Equal(File.ReadAllBytes(rig.PcPath("after.bin")), File.ReadAllBytes(rig.SimPath("C:/after.bin")));
+    }
+
+    [Fact]
+    public async Task Ladder_TriesTheStoredRateFirst()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200, StoredBaud = 921600 }, maxBaud: 921600);
+        Assert.Equal(921600u, rig.Connection.Info.StoredBaud);
+        Assert.Equal(921600, rig.Connection.Link.Baud);
+    }
+
+    [Fact]
+    public async Task StepDown_DropsOneRung_WhenRetriesExceedFivePercent()
+    {
+        var options = new SimulatorOptions { Baud = 115200, DegradeAbove = 230400 };
+        await using var rig = await Rig.StartAsync(options);
+        var log = new List<string>();
+        rig.Connection.Link.Log += (_, l) => { lock (log) log.Add(l); };
+        Assert.Equal(BaudResult.Ok, await rig.Connection.Link.ChangeBaudAsync(460800));
+
+        options.DegradedDrop = 0.4; // marginal at 460800 only
+        await File.WriteAllBytesAsync(rig.PcPath("marginal.bin"), Rig.RandomBytes(120_000, 12));
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("marginal.bin")], rig.Next, "C:/");
+
+        Assert.Equal(TransferState.Completed, job.State);
+        Assert.Equal(File.ReadAllBytes(rig.PcPath("marginal.bin")), File.ReadAllBytes(rig.SimPath("C:/marginal.bin")));
+        Assert.Equal(230400, rig.Connection.Link.Baud);
+        Assert.Equal(230400, rig.Sim.Baud);
+        lock (log) Assert.Contains(log, l => l.Contains("stepping down", StringComparison.Ordinal));
     }
 
     [Fact]

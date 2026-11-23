@@ -37,7 +37,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     {
         Engine.JobStarting = OnJobStartingAsync;
         Engine.JobEnded = OnJobEndedAsync;
-        var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize };
+        var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize, MaxBaud = settings.MaxBaud };
         server.Connected += OnConnected;
         server.Disconnected += OnDisconnected;
         server.Log += (_, line) => AppendLog(line);
@@ -59,7 +59,10 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     public void ApplyChunkSize()
     {
         if (_server is not null)
+        {
             _server.ChunkSize = settings.ChunkSize;
+            _server.MaxBaud = settings.MaxBaud;
+        }
     }
 
     /// <summary>Applies a changed port by restarting the listener (drops any current connection).</summary>
@@ -98,13 +101,17 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         _jobStartedAt = Stopwatch.GetTimestamp();
         if (_server?.Current is not { } c || !InvolvesNext(job))
             return;
+        c.JobRunning = true;
         c.Link.Profile.Reset();
         await c.GetStatsAsync(reset: true);
     }
 
     private async Task OnJobEndedAsync(TransferJob job)
     {
-        if (_server?.Current is not { } c || !InvolvesNext(job) || c.Link.IsFaulted)
+        if (_server?.Current is not { } c || !InvolvesNext(job))
+            return;
+        c.JobRunning = false;
+        if (c.Link.IsFaulted)
             return;
         var elapsed = Stopwatch.GetElapsedTime(_jobStartedAt);
         var rows = c.Link.Profile.Snapshot();

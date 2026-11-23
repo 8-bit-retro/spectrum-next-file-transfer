@@ -33,6 +33,18 @@ static char pc_host[25];
 static uint8_t state, next_state;
 static uint16_t wait_from, wait_len, last_rx;
 
+/* Baud change (protocol section 5). A new rate is on trial until the PC proves it: any valid frame stops the
+ * revert timer; the first request that is not ECHO / SET_BAUD confirms it and saves it as baud= in NXFT.CFG. */
+#define REVERT_FRAMES (6 * FPS)
+static uint32_t prev_baud;
+static uint16_t revert_from;
+static uint8_t revert_armed, baud_unconfirmed;
+
+/* Render budget: after a reply that is followed by a possibly large request (4 KB at up to 2 Mbaud into a 512-byte
+ * FIFO) nothing is drawn until the next SOF, or 1 s. In the request window ui_poll runs at most every 1/4 s. */
+static uint8_t hot, quit_req;
+static uint16_t hot_from, ui_last;
+
 uint8_t reg_read(uint8_t reg)
 {
     NR_SELECT = reg;
@@ -45,9 +57,22 @@ void reg_write(uint8_t reg, uint8_t val)
     NR_DATA = val;
 }
 
-void uart_set_baud(uint32_t baud)
+/* Prescaler for the nearest rate (rounded, not truncated). */
+static uint16_t prescaler_for(uint32_t baud)
 {
-    uart_set_prescaler((uint16_t)(video_clock[reg_read(0x11) & 7] / baud));
+    return (uint16_t)((video_clock[reg_read(0x11) & 7] + baud / 2) / baud);
+}
+
+uint32_t uart_baud_round(uint32_t baud)
+{
+    return video_clock[reg_read(0x11) & 7] / prescaler_for(baud);
+}
+
+uint32_t uart_set_baud(uint32_t baud)
+{
+    uint16_t p = prescaler_for(baud);
+    uart_set_prescaler(p);
+    return video_clock[reg_read(0x11) & 7] / p;
 }
 
 static void show_pc(void)
@@ -81,6 +106,7 @@ static void link_text(const char *s)
 
 static void drop_link(void)
 {
+    revert_armed = baud_unconfirmed = hot = 0;
     esp_disconnect();
     rpc_reset();
     if (link_up)
@@ -88,26 +114,81 @@ static void drop_link(void)
     link_text("Disconnected");
 }
 
+static void show_baud(const char *prefix)
+{
+    char buf[40];
+    char *p = str_cpy(buf, prefix);
+    fmt_u32(p, link_baud);
+    scr_event(buf);
+}
+
+/* Switches the UART after the PC's SET_BAUD was answered. 0 = the ESP is lost and the link must be dropped. */
+static uint8_t change_baud(uint32_t baud)
+{
+    prev_baud = link_baud;
+    if (!esp_set_baud(baud))
+        return 0;
+    if (link_baud != prev_baud) {
+        revert_armed = baud_unconfirmed = 1;
+        revert_from = FRAMES;
+        show_baud("Link speed trial: ");
+    } else {
+        scr_event("Link speed change failed");
+    }
+    last_rx = FRAMES;
+    return 1;
+}
+
 /* One pass of the connected loop. 1 = link lost. */
 static uint8_t serve_step(void)
 {
-    uint8_t r = proto_poll();
+    uint8_t r = proto_poll(), type;
+    uint32_t t0;
 
+    if (r != RX_NONE)
+        hot = 0;                      /* the awaited frame has started: rendering is safe again afterwards */
     if (r == RX_OK) {
         last_rx = FRAMES;
+        revert_armed = 0;             /* any valid frame: the PC can hear us at this rate */
         if (!link_up)
             ui_connected();
+        type = RX_TYPE;
+        if (baud_unconfirmed && type != MT_ECHO && type != MT_SETBAUD) {
+            baud_unconfirmed = 0;
+            cfg_baud = link_baud;
+            cfg_save(pc_ip, pc_port); /* in the request window: the PC is waiting for our reply */
+            show_baud("Link speed ");
+        }
         /* Request window: the PC waits for our reply, so SD work cannot overrun the UART FIFO. */
         task_run(FPS * 2 / 5);
+        if ((uint16_t)(FRAMES - ui_last) >= FPS / 4) {
+            t0 = now_ticks();
+            quit_req |= ui_poll();
+            prof_add(&prof.ui, t0);
+            ui_last = FRAMES;
+        }
         do {
             r = rpc_dispatch();
             last_rx = FRAMES;
         } while (r == RPC_REDISPATCH);
+        if (r == RPC_SETBAUD && !change_baud(rpc_baud))
+            return 1;
+        if (type == MT_OPENWRITE || type == MT_WRITE || type == MT_ECHO || type == MT_SETBAUD) {
+            hot = 1;
+            hot_from = FRAMES;
+        }
         return r == RPC_BYE;
     }
     if (r == RX_BAD) {
         ++stats.crc_errors;
         proto_send_nak();
+    } else if (revert_armed && (uint16_t)(FRAMES - revert_from) > REVERT_FRAMES) {
+        /* The PC never spoke at the new rate: go back. */
+        revert_armed = baud_unconfirmed = 0;
+        if (!esp_set_baud(prev_baud))
+            return 1;
+        scr_event("Link speed reverted");
+        last_rx = FRAMES;
     } else if ((uint16_t)(FRAMES - last_rx) > 10 * FPS) {
         scr_event("Link lost: no request from the PC for 10 s");
         return 1;
@@ -123,11 +204,19 @@ static void run(void)
 
     state = S_ESP;
     for (;;) {
-        t0 = now_ticks();
-        if (ui_poll())
+        if (hot && (uint16_t)(FRAMES - hot_from) >= FPS)
+            hot = 0;
+        if (state != S_SERVE)
+            hot = 0;
+        if (quit_req)
             break;
-        if (state == S_SERVE)
-            prof_add(&prof.ui, t0);
+        if (!hot) {
+            t0 = now_ticks();
+            if (ui_poll())
+                break;
+            if (state == S_SERVE)
+                prof_add(&prof.ui, t0);
+        }
 
         if (ui_want_ip(ip)) {
             if (state == S_SERVE)
@@ -194,7 +283,7 @@ static void run(void)
 
         if (state != S_SERVE)
             task_run(FPS / 10);
-        if ((uint16_t)(FRAMES - shown) >= FPS / 4) {
+        if (!hot && (uint16_t)(FRAMES - shown) >= FPS / 4) {
             t0 = now_ticks();
             ui_stats();
             if (state == S_SERVE)

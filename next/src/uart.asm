@@ -87,6 +87,9 @@ write_wait:
 ; uint16_t uart_read(void *p, uint16_t n)
 ; Reads up to n bytes. Gives up when no byte arrives for uart_gap frames (needs interrupts on).
 ; Returns the number of bytes stored.
+; Fast path (data already waiting): in / rrca / jr / inc b / ini / dec de / ld a,d / or e / jp = ~67 T per
+; byte, against 140 T per byte on the wire at 2 Mbaud and 28 MHz. HL = p, DE = remaining, BC = port.
+; The FRAMES timeout lives in the slow path only: IXL = frames left, IXH = FRAMES low byte last seen.
 _uart_read:
     ld hl,2
     add hl,sp
@@ -100,37 +103,38 @@ _uart_read:
     ld l,a                  ; HL = n
     push ix
     push hl                 ; n, for the result
-    push hl
-    pop ix                  ; IX = remaining
-    ex de,hl                ; HL = p
+    ex de,hl                ; HL = p, DE = n
     ld bc,0x133B
-read_next:
-    ld a,ixh
-    or ixl
+    ld a,d
+    or e
     jr z,read_done
+read_fast:
+    in a,(c)
+    rrca
+    jr nc,read_slow
+    inc b                   ; 0x143B
+    ini                     ; (HL) <- in (BC); HL++; B-- -> back to 0x133B
+    dec de
+    ld a,d
+    or e
+    jp nz,read_fast
+    jr read_done
+read_slow:
     ld a,(_uart_gap)
-    ld e,a                  ; E = frames left before timeout
+    ld ixl,a                ; frames left before timeout
     ld a,(23672)
-    ld d,a                  ; D = FRAMES low byte last seen
+    ld ixh,a                ; FRAMES low byte last seen
 read_wait:
     in a,(c)
     rrca
-    jr c,read_byte
+    jr c,read_fast
     ld a,(23672)
-    cp d
+    cp ixh
     jr z,read_wait
-    ld d,a
-    dec e
-    jr nz,read_wait
-    jr read_done            ; timeout
-read_byte:
-    inc b                   ; 0x143B
-    ini                     ; (HL) <- in (BC); HL++; B-- -> back to 0x133B
-    dec ix
-    jr read_next
+    ld ixh,a
+    dec ixl
+    jr nz,read_wait         ; else timeout
 read_done:
-    push ix
-    pop de                  ; DE = remaining
     pop hl                  ; HL = n
     or a
     sbc hl,de               ; bytes read

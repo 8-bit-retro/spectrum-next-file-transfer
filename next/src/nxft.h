@@ -18,7 +18,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.6"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.7"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -108,7 +108,8 @@ int16_t uart_getc(void);                     /* -1 if the RX FIFO is empty */
 void uart_write(const void *p, uint16_t n);
 uint16_t uart_read(void *p, uint16_t n);     /* returns bytes read; short on timeout */
 void uart_flush(void);
-void uart_set_baud(uint32_t baud);           /* main.c: prescaler from the video timing */
+uint32_t uart_set_baud(uint32_t baud);       /* main.c: sets the prescaler, returns the rate actually produced */
+uint32_t uart_baud_round(uint32_t baud);     /* the rate uart_set_baud(baud) would produce */
 
 /* ---- crc.asm / crc32 in rpc.c ---- */
 uint16_t crc16(uint16_t crc, const void *p, uint16_t n);
@@ -223,10 +224,14 @@ extern uint8_t esp_ip[4];
 uint8_t esp_init(void);                       /* 1 = ESP answers AT */
 uint8_t esp_discover(uint8_t *pc_ip, uint16_t *pc_port, char *host);
 uint8_t esp_connect(const uint8_t *ip, uint16_t port);   /* TCP + transparent mode */
-void esp_disconnect(void);                    /* leave transparent mode, close */
+void esp_disconnect(void);                    /* leave transparent mode, close, back to 115200 */
+extern uint32_t link_baud;                    /* nominal (ladder) rate in use, 115200 at the start of every session */
+uint8_t esp_baud_valid(uint32_t baud);        /* a ladder rate */
+uint8_t esp_set_baud(uint32_t baud);          /* leaves/re-enters transparent mode; 0 = ESP lost (link must be dropped) */
 
 /* ---- cfg.c ---- */
 extern char cfg_drives[17];                   /* "drives=" letters, empty = probe C..P */
+extern uint32_t cfg_baud;                     /* "baud=": last confirmed link rate, 0 = none */
 void cfg_read(void);
 uint8_t cfg_load(uint8_t *ip, uint16_t *port);
 void cfg_save(const uint8_t *ip, uint16_t port);
@@ -252,6 +257,8 @@ void proto_send_nak(void);
 #define RPC_CONTINUE   0
 #define RPC_BYE        1
 #define RPC_REDISPATCH 2                      /* rx_frame holds a new request: dispatch it again */
+#define RPC_SETBAUD    3                      /* reply sent; switch the UART to rpc_baud */
+extern uint32_t rpc_baud;
 void rpc_reset(void);                         /* close handles, abort writes */
 uint8_t rpc_dispatch(void);                   /* handle rx_frame, send reply */
 

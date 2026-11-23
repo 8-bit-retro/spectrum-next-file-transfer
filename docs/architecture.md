@@ -1,0 +1,242 @@
+# NXFT architecture
+
+Developer overview. Normative detail lives elsewhere: wire format in [protocol.md](protocol.md), rationale
+in [plan.md](plan.md), progress and hardware findings in [status.md](status.md). End-user instructions are
+in [user-manual.md](user-manual.md).
+
+## 1. The system in one picture
+
+```mermaid
+flowchart LR
+    subgraph PC["Windows PC"]
+        UI["WPF app<br/>(dual pane, queue)"]
+        ENG["TransferEngine<br/>(runs every job)"]
+        SRV["NextServer / NextLink<br/>TCP server, UDP discovery,<br/>retries, stats"]
+        LFS["LocalFileSystem"]
+        NFS["NextFileSystem<br/>(remote proxy)"]
+        UI --> ENG
+        ENG --> LFS
+        ENG --> NFS
+        NFS --> SRV
+        SRV -. upcalls .-> ENG
+    end
+
+    subgraph NEXT["ZX Spectrum Next"]
+        ESP["ESP-01 (ESP8266)<br/>AT firmware"]
+        UART["UART<br/>115200 8N1, no flow control"]
+        RPC["NXFT.NEX<br/>RPC executor + UI"]
+        SD["SD card<br/>(esxDOS / NextZXOS)"]
+        ESP <--> UART
+        UART <--> RPC
+        RPC <--> SD
+    end
+
+    SRV <-- "Wi-Fi: TCP 2350 (link)<br/>UDP 2351 (discovery)" --> ESP
+```
+
+Plain-text version of the data path for a PC → Next copy:
+
+```
+ App UI -> TransferEngine -> NextFileSystem -> NextLink --TCP--> ESP-01 --UART--> NXFT.NEX --> SD
+   (F5)     (queue, recursion)  (OPEN_WRITE/WRITE/CLOSE)  (frames, CRC, retry)   (RX, reply after SD write)
+```
+
+### The one idea that shapes everything
+
+**The PC is the master and runs every transfer**, including those started from the Next's keyboard. The
+Next receives a request, does it, and replies. A Next-initiated copy is a `JOB` *upcall* asking the PC to
+run the job. This keeps the Z80 code small: it is an RPC executor plus a UI, with no queueing, recursion or
+conflict handling of its own.
+
+## 2. Components
+
+### 2.1 PC (`pc/`, C#, .NET 11)
+
+| Project | Role | Depends on |
+|---|---|---|
+| `NextTransfer.Protocol` | Frame codec (`Framing`), CRC-16 / CRC-32 (`Checksums`), message encoders and decoders (`Messages`, `Payload`), constants. Pure, no I/O. | nothing |
+| `NextTransfer.Core` | `NextServer` (TCP listener, UDP discovery responder), `NextLink` (request/response, sequence numbers, retries, timeouts, `LinkProfile` timing), `FileSystem` abstraction with `LocalFileSystem` and `NextFileSystem`, `TransferEngine` (queue, recursion, conflicts, move, cancel, progress), `UpcallDispatcher` (handles Next → PC requests) | Protocol |
+| `NextTransfer.App` | WPF UI, MVVM. `ConnectionService` wires server, engine and file systems. View models per pane, queue and settings. Behaviours for drag and drop and rubber-band selection. Recycle Bin via `SHFileOperation`. | Core, CommunityToolkit.Mvvm 8.4 |
+| `NextTransfer.Simulator` | Console "fake Next" speaking the protocol against a local folder, with baud throttling and fault injection (`--corrupt`, `--drop`). Lets the PC side be developed and tested without hardware. | Core |
+| `NextTransfer.Tests` | xUnit unit and integration tests; the integration tests run the simulator over loopback TCP. | all above |
+
+Layering rule: `Protocol` knows nothing of sockets or files; `Core` knows nothing of WPF. Anything the
+engine needs from the UI (for example sending deletes to the Recycle Bin, or asking about a conflict) comes
+in through a delegate or interface.
+
+### 2.2 Next (`next/`, C and Z80 assembly, z88dk)
+
+| File | Role |
+|---|---|
+| `main.c` | Start-up, 28 MHz set/restore, link state machine (discover → connect → serve), main loop |
+| `uart.asm` | ESP UART select, prescaler, byte and block read/write with inter-byte gap timeout |
+| `crc.asm` | Table-driven CRC-16/CCITT-FALSE (CRC-32 is a nibble table in `rpc.c`) |
+| `esp.c` | AT command layer: probe, hard reset, `ATE0`, `CIFSR`, UDP discovery, TCP connect, transparent mode |
+| `proto.c` | Frame receive/transmit, NAK on CRC failure |
+| `rpc.c` | One handler per request type, 4 file handles, last-reply cache for idempotent retries |
+| `fs.c` | esxDOS / NextZXOS file calls: drives, paged LFN listing, stat, mkdir, delete, rename; errno → protocol error code |
+| `cfg.c` | Reads and writes `/SYS/NXFT.CFG` |
+| `upcall.c` | Builds Next → PC upcalls (PC listing, JOB, PC mkdir/delete/rename) |
+| `ui.c` | Two panes, key handling, prompts, resumable Next-side SD tasks |
+| `tile.c`, `kbd.c` | Hardware tilemap text mode (80×32); keyboard matrix scan and queue |
+| `mem.c` | Banked-memory pages (IDE_BANK), pane store, sorting |
+| `prof.c` | Raster-line timing for the `STATS` request |
+
+Build: `next/build.ps1` runs `zcc +zxn -subtype=nex -clib=sdcc_iy -startup=31` and treats warnings as
+errors. Output is `next/build/NXFT.nex` (about 35 KB). `-Emulator` builds a CSpect variant with fixed memory
+pages. **Never deploy that build to hardware.**
+
+### 2.3 Tools and docs
+
+`tools/cspect.ps1` launches the CSpect emulator. `tools/sync.ps1` deploys via NextSync (not currently used).
+`docs/` holds this document, the protocol, the plan and the running status.
+
+## 3. How it works
+
+### 3.1 Connection
+
+1. The Next probes the ESP with `AT`, resets it if silent, reads its own IP (`AT+CIFSR`).
+2. **Discovery:** the Next broadcasts `NXFT?` on UDP 2351. The PC replies with its IP, TCP port and host
+   name. If no reply arrives, the Next uses the `ip=` in `NXFT.CFG` or asks the user (key **P**).
+3. The Next opens TCP to the PC on port 2350 and switches the ESP to **transparent mode**
+   (`CIPMODE=1`, `CIPSEND`). From that point the UART carries the raw byte stream and the ESP does no
+   `+IPD` parsing.
+4. The PC sends `HELLO` (version, chunk size negotiation). Each retry cycle on the Next rediscovers the PC
+   first, so a changed PC address is handled.
+
+### 3.2 Framing and reliability
+
+```
+0xA5 | type | seq | len (u16 LE) | payload (len ≤ 4352) | CRC-16/CCITT-FALSE (u16)
+```
+
+- Receivers hunt for `0xA5` to resynchronise and discard frames with a bad length or CRC.
+- Every request has a sequence number. A retry reuses it. The Next caches its last reply, so a repeated
+  `WRITE` is answered from the cache and not written twice.
+- A CRC failure produces a NAK so the sender retries at once rather than waiting for a timeout.
+- The PC retries up to 8 times (timeout = 2 × wire time + 750 ms), then resets the link. A partly written
+  file is deleted on the Next (aborted write) and, on the PC, goes to a `*.nxft-part` file that is only
+  renamed when complete.
+
+### 3.3 Flow control without flow control
+
+The ESP-01 module does not expose CTS/RTS, so nothing in hardware stops the ESP overrunning the Next. The
+protocol substitutes a rule: **the Next receives a whole request, does its SD work, then replies; the PC
+never sends again before that reply.** There is therefore never traffic arriving while the Next is
+busy with the SD card. Cost: it is strictly stop-and-wait, one request in flight.
+
+At higher baud rates the Next's own drawing is part of the same problem: a screen redraw takes far longer
+than the 2.5 ms in which a 512-byte UART FIFO fills at 2 Mbaud. The **render budget** therefore applies:
+after replying to `OPEN_WRITE`, `WRITE`, `ECHO` or `SET_BAUD` (the next frame may be 4 KB) the Next does not
+draw until the next frame starts or 1 s passes; in the request window (frame complete, PC waiting) it draws
+at most every 1/4 s, so progress and the X key still work during a transfer. `uart_read` has a ~67 T/byte
+fast path for the same reason.
+
+### 3.3.1 Changing baud
+
+After HELLO the PC climbs the ladder (stored rate first, then upwards, capped by *Max baud*). Each step is
+`SET_BAUD` → the Next leaves transparent mode, retunes the ESP with `AT+UART_CUR` using the rate its divider
+really produces, re-enters transparent mode → the PC waits 3 s and verifies with a 4 KiB `ECHO`. A failed step
+rolls both ends back (the PC explicitly, the Next after a 6 s revert timer) without faulting the link. The
+Next saves the rate once a real request has succeeded at it. During transfers the PC counts requests that
+needed a retry and steps down one rung when more than 5 % of the last 64 did. The sequence is specified in
+protocol.md §5.
+
+### 3.4 Upcalls (Next → PC)
+
+The PC is the only side that sends requests, so the Next can only speak when spoken to. The PC sends an
+idle `PING` every 250 ms; the Next may answer with an upcall frame instead of `PONG`. This is how the Next
+browses the PC (`PC_LIST`), starts copies (`JOB`) and manipulates PC files. Only one upcall is pending
+at a time.
+
+### 3.5 A transfer, end to end
+
+PC → Next, one file: `OPEN_WRITE` (size, timestamp, path) → n × `WRITE` (chunk 2–4 KiB) → `CLOSE(commit)`.
+Next → PC: `OPEN_READ` → n × `READ` → `CLOSE`. Folders are walked recursively by the engine. `STATUS`
+frames carry progress to the Next display. Conflict policy (ask, overwrite, skip, keep both) is applied
+by the PC.
+
+### 3.6 Next-side memory
+
+Main RAM is full, so the Next app pages 8 KB banks in with `IDE_BANK` (10 pages: work, save, 4 per pane).
+Slot 3 (0x6000) normally holds the work page with the receive buffer. The tilemap and font sit in page 11
+(BASIC's contents are saved at start-up and restored on exit). Stack is about 2.8 KB, so recursion is
+avoided (recursive delete is iterative with one directory handle open).
+
+## 4. Languages, tools and dependencies
+
+| Area | Choice | Notes |
+|---|---|---|
+| PC runtime | .NET 11 (`net11.0-windows` for the App, `net11.0` elsewhere), C# latest | STS release; SDK 11.0.100 |
+| PC UI | WPF, Fluent theme via `Application.ThemeMode` | Still flagged experimental (`WPF0001`, suppressed in the App project) |
+| MVVM | CommunityToolkit.Mvvm 8.4.2 | the only runtime NuGet dependency |
+| Tests | xUnit 2.9.3, Microsoft.NET.Test.Sdk 17.14.1, coverlet | |
+| Warnings | `TreatWarningsAsErrors` in `pc/Directory.Build.props` | |
+| Next toolchain | z88dk (v26997, 2026-11-11) in `C:\z88dk`, SDCC, `zcc +zxn`, C plus Z80 asm | Windows Smart App Control must be off or it blocks the z88dk binaries |
+| Emulator (optional) | CSpect 4.5.1 | Checks rendering and keys only: its esxDOS file calls and ESP emulation are too limited for transfers |
+| Target hardware | Spectrum Next KS1/KS2/KS3, core 3.03.x, ESP-01 AT firmware 1.2.0.0 | AT firmware must support `UDP broadcast` and `CIPMODE`; `AT+UART_CUR` is needed for the planned baud increase |
+| State | `%APPDATA%\NXFT\settings.json` (PC), `/SYS/NXFT.CFG` (Next) | |
+
+## 5. Limitations
+
+### Speed
+
+| Limit | Detail |
+|---|---|
+| **Baud rate: 115200 at 0.6** | The ESP-01 powers up at 115200 and the Next UART derives its rate from the video clock via a prescaler. Throughput there is **UART-bound** at about 8.7–9.1 KB/s (raw line speed 11.5 KB/s). Measured on hardware: a 4106-byte frame takes about 356 ms on the wire. |
+| Higher baud rates (0.7, awaiting hardware checkpoint 2a) | Ladder 115200 → 230400 → 460800 → 921600 → 2 Mbaud via `AT+UART_CUR` with automatic step-down (§3.3.1). Without flow control the ceiling is set by the Next's 512-byte UART FIFO, the ESP's buffering during Wi-Fi stalls and the Z80 receive loop, so the real maximum is only known by measuring on hardware. |
+| Stop-and-wait | One request in flight, so every chunk pays a round trip (Wi-Fi, ESP, Z80 loop). Measured fixed cost is about 50 ms per request, negligible at 115200 but dominant at higher rates. Chunk sizes up to 4096 help. |
+| ESP segmenting | The ESP sends about 2920-byte TCP segments in transparent mode, so the first byte of a large read reply arrives about 290 ms late. Harmless at present. |
+| 2.4 GHz Wi-Fi only | ESP8266 limitation. |
+
+### Protocol and design
+
+- **One link, one request at a time.** No pipelining; upcalls are polled at 250 ms.
+- **No flow control** of any kind in hardware, on any board (the ESP-01 does not expose the pins).
+- **No encryption or authentication.** Plain TCP on the local network. Anyone on the LAN who answers
+  discovery can be a "PC". Use trusted networks only.
+- **Discovery needs UDP broadcast** on the same subnet; otherwise enter the IP by hand.
+- `MaxPayload` is 4352 bytes, chunk size at most 4096.
+- Names: ISO-8859-1 only on the wire; anything else (and FAT-illegal characters) becomes `_`.
+
+### Next side
+
+- **FAT32 only**: files over 4 GB are skipped. `DirEntry.Size` is clamped to 32 bits on the wire.
+- Up to **4 open handles** and **1024 entries per listing** held in the Next UI.
+- **Drive scan:** probing A:, B: or an unmapped letter hangs NextZXOS. Work-around is `drives=CD` in
+  `NXFT.CFG`. A proper mapping query is unverified.
+- `F_STAT` fails on directories under NextZXOS: STAT falls back to scanning the parent listing.
+- Free space reads as 0 (`F_GETFREE` with a drive letter).
+- No source timestamps applied to files created on the Next yet (no esxDOS call used).
+- Delete on the Next is permanent and recursive delete shows no progress on the PC until finished.
+- Main RAM is full: about 2.8 KB of stack, strings given to the tilemap routines must be in main RAM,
+  and code and BSS end at roughly 0xF433.
+- The Next runs at 28 MHz for the life of the app; `nextreg 0x07` is restored on every exit path.
+- No mouse, no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
+
+### PC side
+
+- Drag-out to Windows Explorer, optional CRC-32 verify and single-file publishing are phase 7.
+- Files over 4 GB display correctly but cannot be sent to the Next.
+- WPF Fluent theming is an experimental API in .NET 11.
+
+## 6. Testing
+
+| Level | How | Covers |
+|---|---|---|
+| Unit | `dotnet test` in `pc/` | Codec and CRC vectors, message encoders, STATS and profile |
+| Integration | Same command, simulator over loopback TCP | Throttled 115200, fault injection (8 % corruption), cancel, deep trees, 0-byte and large files, aborted writes (54 tests) |
+| UI smoke | App against the simulator with scripted keys and screenshots | Navigation, copy, move, conflicts |
+| Next rendering | CSpect with `build.ps1 -Emulator` | Tilemap, palette, key handling |
+| Hardware | Manual on a real Next, with SHA-256 comparison | Everything else. Results recorded in `status.md` |
+
+Performance instrumentation: the `STATS` request returns time-in-phase counters from the Next
+(receive, SD, transmit, gap, UI); the PC adds round-trip timings and writes a `PERF` block per job to
+`%APPDATA%\NXFT\perf.log`.
+
+## 7. Keeping the documentation current
+
+- `user-manual.md`: update when a user-visible feature, key or limitation changes.
+- `architecture.md` (this file): update when components, dependencies or limits change.
+- `protocol.md`: update with every wire change, then both implementations.
+- `status.md`: end-of-phase results, hardware findings, handover notes.
