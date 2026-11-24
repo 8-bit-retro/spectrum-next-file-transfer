@@ -12,7 +12,16 @@ using NextTransfer.Protocol;
 // Usage: NextTransfer.Bench --src D:/NXFT/rand1m.bin --dst <PC folder> --expect <local copy>
 //                           --set "<maxBaud>:<readDelayMs>:<chunk> [txpace=N,us] [flow=N]" [--set ...]
 //                           [--runs N] [--settle S] [--log FILE] [--port N] [--no-discovery]
-//                           [--upload <local file> <Next path>] [--require-version <text>] [--reswitch]
+//                           [--upload <local file> <Next path>] [--require-version <text>] [--reswitch] [--trace S]
+//                           [--quick-retry MS[:N]] [--nudge MS] [--no-stepdown]
+// --nudge sends one non-SOF byte when a reply is awaited and the line has been quiet for MS ms (NextLink.NudgeAfter):
+// the ESP's transparent mode sometimes holds data until the PC sends something. --no-stepdown disables the automatic
+// baud step-down (its retry count misreads that lag as line errors).
+// --quick-retry gives READ/WRITE N (default 3) first attempts of MS ms (+ wire time) instead of ~10.8 s, so a
+// half-delivered reply is retried before the Next's 10 s silence limit (NextLink.QuickRetryTimeout).
+// --trace S logs every wire frame and file-system call from the start of each settle until S seconds into the job,
+// and for S seconds after each resume and link loss; outside those windows the last 400 trace lines are kept and
+// written out at each link loss.
 // --reswitch drops the link to 115200 and back before every run on the same TCP connection, to separate a baud switch
 // from a new connection as the stall trigger. Each run and stall logs the time since connect and since the last switch.
 // --direction up copies the --expect file to the Next folder --dst instead and checks it with the Next's CRC-32
@@ -27,6 +36,13 @@ var settle = 0;
 var port = ProtocolConstants.TcpPort;
 var discovery = ProtocolConstants.DiscoveryPort;
 var reswitch = false;
+var traceSeconds = 0;
+TimeSpan? quickRetry = null;
+var quickRetryAttempts = 3;
+TimeSpan? nudgeAfter = null;
+var stepDown = true;
+var links = new List<NextLink>();
+long NudgesSoFar() { lock (links) return links.Sum(l => l.Statistics.Nudges); }
 var upload = false;
 var sets = new List<(int MaxBaud, byte Delay, int Chunk, string Options)>();
 
@@ -46,6 +62,15 @@ for (var i = 0; i < args.Length; i++)
         case "--upload": uploadFrom = Next(); uploadTo = Next(); break;
         case "--require-version": requireVersion = Next(); break;
         case "--reswitch": reswitch = true; break;
+        case "--trace": traceSeconds = int.Parse(Next(), inv); break;
+        case "--nudge": nudgeAfter = TimeSpan.FromMilliseconds(int.Parse(Next(), inv)); break;
+        case "--no-stepdown": stepDown = false; break;
+        case "--quick-retry":
+            var q = Next().Split(':');
+            quickRetry = TimeSpan.FromMilliseconds(int.Parse(q[0], inv));
+            if (q.Length > 1)
+                quickRetryAttempts = int.Parse(q[1], inv);
+            break;
         case "--direction": upload = Next() switch { "up" => true, "down" => false, var d => throw new ArgumentException($"--direction {d}?") }; break;
         case "--set":
             var words = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -96,14 +121,78 @@ await using var engine = new TransferEngine
 };
 await using var server = new NextServer(port, discovery) { ChunkSize = sets[0].Chunk, MaxBaud = sets[0].MaxBaud, ReadReplyDelay = sets[0].Delay };
 server.Log += (_, line) => Log(line);
+server.ConfigureLink = link =>
+{
+    link.QuickRetryTimeout = quickRetry;
+    link.QuickRetryAttempts = quickRetryAttempts;
+    link.NudgeAfter = nudgeAfter;
+    link.AutoStepDown = stepDown;
+    lock (links)
+        links.Add(link);
+};
+var quickText = (quickRetry is { } qr ? $", quick retry {qr.TotalMilliseconds:F0} ms x {quickRetryAttempts}" : ", quick retry off")
+    + (nudgeAfter is { } na ? $", nudge {na.TotalMilliseconds:F0} ms" : "") + (stepDown ? "" : ", no step-down");
+
+// Trace window (--trace): wire and call trace lines are logged only while it is open.
+long traceUntil = 0;   // Stopwatch timestamp; 0 = closed
+void OpenTrace(double seconds)
+{
+    if (traceSeconds > 0)
+        Volatile.Write(ref traceUntil, Stopwatch.GetTimestamp() + (long)(seconds * Stopwatch.Frequency));
+}
+// Lines outside the window go to a ring instead, written out when the link drops, so every stall is caught with the
+// frames before it (a fixed window missed most of them).
+const int TraceRingSize = 400;
+var traceRing = new Queue<string>(TraceRingSize);
+void TraceLine(string line)
+{
+    if (Stopwatch.GetTimestamp() < Volatile.Read(ref traceUntil))
+    {
+        Log("  ~ " + line);
+        return;
+    }
+    lock (traceRing)
+    {
+        if (traceRing.Count == TraceRingSize)
+            traceRing.Dequeue();
+        traceRing.Enqueue($"{DateTime.Now:HH:mm:ss.fff}  ~ {line}");
+    }
+}
+void DumpTraceRing(string why)
+{
+    string[] lines;
+    lock (traceRing)
+    {
+        lines = [.. traceRing];
+        traceRing.Clear();
+    }
+    if (lines.Length == 0)
+        return;
+    Log($"--- trace before {why} ({lines.Length} lines, own timestamps) ---");
+    foreach (var l in lines)
+        Log("  " + l);
+    Log("--- end of trace ---");
+}
+if (traceSeconds > 0)
+    InFlight.Trace = TraceLine;
 
 var connectedSignal = new SemaphoreSlim(0);
 NextConnection? ready = null;   // set once negotiation is done (Connected), cleared on disconnect
 long connectedAt = 0, switchedAt = 0;   // Stopwatch timestamps: Connected (includes its baud switch), last switch
 double Since(long t) => t == 0 ? double.NaN : Stopwatch.GetElapsedTime(t).TotalSeconds;
-server.Disconnected += (_, c) => Interlocked.CompareExchange(ref ready, null, c);
+server.Disconnected += (_, c) =>
+{
+    Interlocked.CompareExchange(ref ready, null, c);
+    if (traceSeconds > 0)
+    {
+        DumpTraceRing("link loss");
+        OpenTrace(traceSeconds);   // and the reconnect that follows
+    }
+};
 server.Connected += (_, c) =>
 {
+    if (traceSeconds > 0)
+        c.Link.Trace = TraceLine;
     ready = c;
     connectedAt = switchedAt = Stopwatch.GetTimestamp();
     new UpcallDispatcher(local, engine, c).Attach();
@@ -121,6 +210,7 @@ engine.ReconnectAsync = async (dead, ct) =>
     Log("Link lost mid-job: waiting for the Next to reconnect…");
     var fs = await server.WaitForReconnectAsync(dead is TracingFileSystem t ? t.Inner : dead, ct);
     Log("Next back: resuming.");
+    OpenTrace(traceSeconds);
     if (server.Current is { } c)
         c.JobRunning = true;
     return new TracingFileSystem(fs, "next");
@@ -151,8 +241,8 @@ engine.JobEnded = async job =>
 
 server.Start();
 Log(upload
-    ? $"Bench: {sets.Count} set(s) x {runs} run(s), {expectPath} -> Next {dst}, expect CRC {expectedCrc:x8}"
-    : $"Bench: {sets.Count} set(s) x {runs} run(s), {src} -> {dst}, expect {expected[..8]}…");
+    ? $"Bench: {sets.Count} set(s) x {runs} run(s), {expectPath} -> Next {dst}, expect CRC {expectedCrc:x8}{quickText}"
+    : $"Bench: {sets.Count} set(s) x {runs} run(s), {src} -> {dst}, expect {expected[..8]}…{quickText}");
 
 async Task<NextConnection> WaitConnectedAsync(TimeSpan timeout)
 {
@@ -302,6 +392,7 @@ foreach (var set in sets)
                 switchedAt = Stopwatch.GetTimestamp();
             }
             await ApplyAsync(c, set);
+            OpenTrace(settle + traceSeconds);
             if (settle > 0)
             {
                 Log($"Settling {settle} s…");
@@ -312,8 +403,9 @@ foreach (var set in sets)
                 File.Delete(outFile);
             var connAge = Since(connectedAt);
             var switchAge = Since(switchedAt);
-            Log(string.Create(inv, $"=== {name} run {run}: baud {c.Link.Baud}, chunk {c.Link.ChunkSize}, delay {c.Link.ReadReplyDelay}, connected {connAge:F1} s ago, switched {switchAge:F1} s ago"));
+            Log(string.Create(inv, $"=== {name} run {run}: baud {c.Link.Baud}, chunk {c.Link.ChunkSize}, delay {c.Link.ReadReplyDelay}, connected {connAge:F1} s ago, switched {switchAge:F1} s ago{quickText}"));
             var sw = Stopwatch.StartNew();
+            var nudgesBefore = NudgesSoFar();
             var lastProgressAt = 0.0;
             var job = upload
                 ? engine.Enqueue(JobOperation.Copy, new TracingFileSystem(local, "pc"), [expectPath], new TracingFileSystem(c.FileSystem, "next"), dst)
@@ -365,6 +457,7 @@ foreach (var set in sets)
                 }
             }
             var secs = sw.Elapsed.TotalSeconds;
+            var nudges = NudgesSoFar() - nudgesBefore;
             string hash;
             if (job.State != TransferState.Completed)
                 hash = "-";
@@ -381,7 +474,7 @@ foreach (var set in sets)
             var onset = job.State == TransferState.Completed ? ""
                 : string.Create(inv, $", stall {connAge + lastProgressAt:F1} s after connect / {switchAge + lastProgressAt:F1} s after switch");
             result = string.Create(inv,
-                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}, resumes {job.Resumes}{onset}{(job.Error is null ? "" : ", " + job.Error)}");
+                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}, resumes {job.Resumes}{(nudgeAfter is null ? "" : $", nudges {nudges}")}{onset}{(job.Error is null ? "" : ", " + job.Error)}");
         }
         catch (Exception ex) when (ex is TimeoutException or LinkException or ProtocolException or ObjectDisposedException or IOException)
         {

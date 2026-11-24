@@ -21,12 +21,13 @@ public sealed class LinkException(string message, Exception? inner = null) : Exc
 
 public sealed class LinkStatistics
 {
-    private long _framesSent, _retries, _timeouts, _naks, _bytesSent, _bytesReceived;
+    private long _framesSent, _retries, _timeouts, _naks, _nudges, _bytesSent, _bytesReceived;
 
     public long FramesSent => Interlocked.Read(ref _framesSent);
     public long Retries => Interlocked.Read(ref _retries);
     public long Timeouts => Interlocked.Read(ref _timeouts);
     public long Naks => Interlocked.Read(ref _naks);
+    public long Nudges => Interlocked.Read(ref _nudges);
     public long BytesSent => Interlocked.Read(ref _bytesSent);
     public long BytesReceived => Interlocked.Read(ref _bytesReceived);
 
@@ -35,6 +36,7 @@ public sealed class LinkStatistics
     internal void Retry() => Interlocked.Increment(ref _retries);
     internal void Timeout() => Interlocked.Increment(ref _timeouts);
     internal void Nak() => Interlocked.Increment(ref _naks);
+    internal void Nudge() => Interlocked.Increment(ref _nudges);
 }
 
 /// <summary>
@@ -54,6 +56,8 @@ public sealed class NextLink : IAsyncDisposable
     private long _lastActivityTicks = Environment.TickCount64;
     private int _faulted;
     private long _firstReadAt;   // Stopwatch ticks of the first read after the last send; 0 = none yet
+    private long _lastReadAt;    // Stopwatch ticks of the latest read from the stream
+    private static readonly byte[] NudgeByte = [0x00];   // not SOF: the Next drops it while hunting for a frame
     private readonly bool[] _retryWindow = new bool[StepDownWindow];
     private int _retryIndex, _retryFilled, _retryCount;
 
@@ -85,11 +89,37 @@ public sealed class NextLink : IAsyncDisposable
     /// <summary>Link-speed messages (step-down, failed switches).</summary>
     public event EventHandler<string>? Log;
 
+    /// <summary>
+    /// Wire trace for diagnostics (null = off): every send and retry, each burst read from the socket, each decoded
+    /// frame, timeouts, NAKs and the fault. Called on the request and read-loop threads; keep it cheap.
+    /// </summary>
+    public Action<string>? Trace { get; set; }
+
     public int ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
 
     /// <summary>Reply delay (ms) sent with each READ (protocol §3, optional byte); null = the Next's default (0).</summary>
     public byte? ReadReplyDelay { get; set; }
     public int MaxAttempts { get; init; } = 8;
+
+    /// <summary>
+    /// First-attempt timeout (plus wire time) for READ and WRITE; null = off. Without it a bulk request waits
+    /// SlowOperation (~10.8 s) before its first retry, longer than the Next's 10 s silence limit, so a reply the ESP
+    /// half-delivers is never retried before the Next resets the link (status.md 6f).
+    /// </summary>
+    public TimeSpan? QuickRetryTimeout { get; set; }
+
+    /// <summary>How many attempts use <see cref="QuickRetryTimeout"/> before the normal timeout applies.</summary>
+    public int QuickRetryAttempts { get; set; } = 3;
+
+    /// <summary>
+    /// When a reply is awaited and nothing has arrived for this long, send one non-SOF byte (null = off). In
+    /// transparent mode the ESP AT 1.2 sometimes stops flushing UART data to TCP until data arrives from the PC
+    /// (status.md 6f); the byte makes it send what it holds, and the Next discards it.
+    /// </summary>
+    public TimeSpan? NudgeAfter { get; set; }
+
+    /// <summary>Most nudges per attempt; after that the attempt's timeout decides.</summary>
+    public int MaxNudgesPerAttempt { get; set; } = 5;
     public TimeSpan BaseTimeout { get; init; } = TimeSpan.FromMilliseconds(750);
     public LinkStatistics Statistics { get; } = new();
     public LinkProfile Profile { get; } = new();
@@ -163,8 +193,12 @@ public sealed class NextLink : IAsyncDisposable
 
         var seq = unchecked(++_seq);
         var wire = FrameEncoder.Encode(type, seq, payload.Span);
-        var timeout = WireTime(wire.Length + ChunkSize + 32) * 2 + BaseTimeout + extra;
+        var wireTime = WireTime(wire.Length + ChunkSize + 32) * 2;
+        var timeout = wireTime + BaseTimeout + extra;
+        var quick = QuickRetryTimeout is { } q && type is MessageType.Read or MessageType.Write ? wireTime + q : (TimeSpan?)null;
         var expected = type.ResponseOf();
+        var firstSentAt = 0L;
+        var quickTimedOut = false;
 
         var maxAttempts = attempts ?? MaxAttempts;
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
@@ -172,22 +206,31 @@ public sealed class NextLink : IAsyncDisposable
             if (attempt > 1)
                 Statistics.Retry();
             var sentAt = Stopwatch.GetTimestamp();
+            if (attempt == 1)
+                firstSentAt = sentAt;
+            var isQuick = quick is not null && attempt <= QuickRetryAttempts;
+            var attemptTimeout = isQuick ? quick!.Value : timeout;
+            Trace?.Invoke($"tx {type} seq {seq} try {attempt}/{maxAttempts} {wire.Length} B, timeout {attemptTimeout.TotalMilliseconds:F0} ms{(isQuick ? " (quick)" : "")}");
             await SendAsync(wire, ct);
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
-            wait.CancelAfter(timeout);
+            wait.CancelAfter(attemptTimeout);
             try
             {
                 while (true)
                 {
-                    var (frame, at) = await _frames.Reader.ReadAsync(wait.Token);
+                    var (frame, at) = await NextFrameAsync(type, seq, sentAt, wait.Token);
                     if (frame.Type == MessageType.Nak)
                     {
+                        Trace?.Invoke($"NAK for {type} seq {seq} try {attempt}");
                         Statistics.Nak();
                         break;
                     }
                     if (frame.Seq != seq)
+                    {
+                        Trace?.Invoke($"stale {frame.Type} seq {frame.Seq} while waiting for {type} seq {seq}");
                         continue; // stale reply to an earlier attempt
+                    }
                     if (frame.Type == MessageType.Error)
                     {
                         var error = Messages.DecodeError(frame.Payload.Span);
@@ -199,12 +242,17 @@ public sealed class NextLink : IAsyncDisposable
                             sentAt, Interlocked.Read(ref _firstReadAt), at);
                         if (fault)
                             NoteRetries(attempt > 1);
+                        if (quickTimedOut)
+                            Log?.Invoke(this, $"{type} seq {seq}: no reply in {quick!.Value.TotalMilliseconds:F0} ms; answered on try {attempt}, " +
+                                $"{Stopwatch.GetElapsedTime(firstSentAt).TotalMilliseconds:F0} ms after the first send.");
                         return frame;
                     }
                 }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_shutdown.IsCancellationRequested)
             {
+                Trace?.Invoke($"timeout {type} seq {seq} try {attempt} after {Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds:F0} ms");
+                quickTimedOut |= isQuick;
                 Statistics.Timeout();
             }
             catch (ChannelClosedException ex)
@@ -376,6 +424,50 @@ public sealed class NextLink : IAsyncDisposable
         }
     }
 
+    /// <summary>Next received frame; with <see cref="NudgeAfter"/> set, nudges the ESP while the line stays quiet.</summary>
+    private async Task<(Frame Frame, long At)> NextFrameAsync(MessageType type, byte seq, long sentAt, CancellationToken wait)
+    {
+        if (NudgeAfter is not { } nudge || type is MessageType.SetBaud or MessageType.Echo or MessageType.Hello)
+            return await _frames.Reader.ReadAsync(wait);
+        var nudges = 0;
+        var lastNudge = 0L;
+        while (true)
+        {
+            if (_frames.Reader.TryRead(out var item))
+                return item;
+            var quietSince = Math.Max(Math.Max(sentAt, lastNudge), Interlocked.Read(ref _lastReadAt));
+            var due = nudge - Stopwatch.GetElapsedTime(quietSince);
+            if (due <= TimeSpan.Zero && nudges < MaxNudgesPerAttempt)
+            {
+                nudges++;
+                Statistics.Nudge();
+                Trace?.Invoke($"nudge {nudges} for {type} seq {seq}, quiet {Stopwatch.GetElapsedTime(quietSince).TotalMilliseconds:F0} ms");
+                try
+                {
+                    await _stream.WriteAsync(NudgeByte, wait);
+                    await _stream.FlushAsync(wait);
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                    throw Fault(new LinkException("Connection to the Next was lost.", ex));
+                }
+                lastNudge = Stopwatch.GetTimestamp();
+                due = nudge;
+            }
+            if (nudges >= MaxNudgesPerAttempt)
+                return await _frames.Reader.ReadAsync(wait);
+            using var step = CancellationTokenSource.CreateLinkedTokenSource(wait);
+            step.CancelAfter(due > TimeSpan.Zero ? due : nudge);
+            try
+            {
+                return await _frames.Reader.ReadAsync(step.Token);
+            }
+            catch (OperationCanceledException) when (!wait.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
     private async Task SendAsync(byte[] wire, CancellationToken ct)
     {
         try
@@ -411,7 +503,10 @@ public sealed class NextLink : IAsyncDisposable
     private LinkException Fault(LinkException ex)
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 0)
+        {
+            Trace?.Invoke($"fault: {ex.Message}{(ex.InnerException is { } inner ? $" ({inner.GetType().Name}: {inner.Message})" : "")}");
             Faulted?.Invoke(this, ex);
+        }
         return ex;
     }
 
@@ -428,13 +523,20 @@ public sealed class NextLink : IAsyncDisposable
                     break;
                 var at = Stopwatch.GetTimestamp();
                 Interlocked.CompareExchange(ref _firstReadAt, at, 0);
+                Interlocked.Exchange(ref _lastReadAt, at);
                 Statistics.Received(read);
                 var crcErrorsBefore = _decoder.CrcErrors;
-                foreach (var frame in _decoder.Push(buffer.AsSpan(0, read)))
+                var frames = _decoder.Push(buffer.AsSpan(0, read));
+                if (Trace is { } trace)
+                    trace($"rx {read} B -> " + (frames.Count == 0 ? "no frame" : string.Join(", ", frames.Select(f => $"{f.Type} seq {f.Seq} {f.WireLength} B"))));
+                foreach (var frame in frames)
                     _frames.Writer.TryWrite((frame, at));
                 // A corrupted reply will never be answered: treat it as a NAK so the request is retried at once.
                 if (_decoder.CrcErrors != crcErrorsBefore)
+                {
+                    Trace?.Invoke($"rx CRC error ({_decoder.CrcErrors - crcErrorsBefore})");
                     _frames.Writer.TryWrite((new Frame(MessageType.Nak, 0, ReadOnlyMemory<byte>.Empty), at));
+                }
             }
         }
         catch (OperationCanceledException) { }

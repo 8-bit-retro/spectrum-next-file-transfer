@@ -56,6 +56,16 @@ public sealed class SimulatorOptions
 
     /// <summary>Time before reconnecting after a simulated drop; null = never reconnect.</summary>
     public TimeSpan? ReconnectDelay { get; set; } = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>READ replies (1-based, counted per connection, retries not counted) whose last <see cref="HeldTailBytes"/>
+    /// bytes are withheld, as the ESP does at a Next→PC stall (status.md 6f).</summary>
+    public IReadOnlyList<int> HoldReadReplyTail { get; set; } = [];
+
+    public int HeldTailBytes { get; set; } = 12;
+
+    /// <summary>True: the held tail goes out when the next data from the PC arrives (the ESP flushes on new traffic);
+    /// false: it is lost.</summary>
+    public bool ReleaseHeldTail { get; set; } = true;
 }
 
 /// <summary>
@@ -83,6 +93,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     private long _fileBytes;
     private int _dropsDone;
     private bool _dropNow;
+    private int _readReplies;
+    private byte[]? _heldTail;
     private bool _baudFailed;        // the last switch failed: the next ECHO answers ERROR Io; any request clears it   // _clock time at which a broken link reverts; -1 = link healthy
 
     public string Root { get; } = Path.GetFullPath(root);
@@ -143,6 +155,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
         var buffer = new byte[16384];
         _lastSeq = null;
         _lastReply = null;
+        _readReplies = 0;
+        _heldTail = null;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -150,6 +164,14 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                 var read = await stream.ReadAsync(buffer, ct);
                 if (read == 0)
                     return false;
+                // Any data from the PC (a frame or a lone nudge byte) makes the ESP flush what it held.
+                if (_heldTail is { } tail)
+                {
+                    _heldTail = null;
+                    if (_options.ReleaseHeldTail)
+                        await SendAsync(tail, ct, faults: false);
+                    Log?.Invoke(this, $"Held READ reply tail {(_options.ReleaseHeldTail ? "released" : "lost")} ({tail.Length} B).");
+                }
                 foreach (var frame in decoder.Push(buffer.AsSpan(0, read)))
                 {
                     await ThrottleAsync(frame.WireLength, ct);
@@ -230,6 +252,16 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
             _lastSeq = frame.Seq;
             _lastReply = reply;
             RequestsHandled++;
+            if (frame.Type == MessageType.Read && reply[1] == (byte)MessageType.Read.ResponseOf()
+                && _options.HoldReadReplyTail.Contains(++_readReplies) && reply.Length > _options.HeldTailBytes)
+            {
+                if (_dropNow)
+                    return true;
+                _heldTail = reply[^_options.HeldTailBytes..];
+                Log?.Invoke(this, $"Holding the last {_heldTail.Length} B of READ reply {_readReplies}.");
+                await SendAsync(reply[..^_options.HeldTailBytes], ct, faults: false);
+                return true;
+            }
         }
 
         if (_dropNow)

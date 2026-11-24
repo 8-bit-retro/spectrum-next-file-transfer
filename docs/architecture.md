@@ -95,7 +95,13 @@ switch (`--upload`/`--require-version` deploy a new NXFT first; `--reswitch` re-
 before every run). The WPF app must
 be closed while it runs (both use TCP 2350). `tools/cspect.ps1` launches the CSpect emulator. `tools/sync.ps1` deploys via NextSync (not currently used).
 `--direction up` copies a PC file to the Next and checks it with the Next's CRC-32. Jobs resume after a link loss as in
-the app, and each result shows the resume count. `docs/` holds this document, the protocol, the plan and the running
+the app, and each result shows the resume count. `--trace S` logs `NextLink.Trace` (every frame sent with its attempt
+and timeout, each socket read and the frames decoded, timeouts, NAKs, CRC errors, the fault) and every file-system
+call, from the settle before a job until S s into it and for S s after each resume or link loss; outside those
+windows it keeps the last 400 trace lines and writes them out at each link loss. `--quick-retry MS[:N]` sets
+`NextLink.QuickRetryTimeout` (see §3.3); `--nudge MS` sets `NextLink.NudgeAfter` (one 0x00 byte after MS ms of
+silence while a reply is awaited; tried and found not to help, status.md 6f) and `--no-stepdown` clears
+`AutoStepDown`. `docs/` holds this document, the protocol, the plan and the running
 status.
 
 ## 3. How it works
@@ -121,7 +127,11 @@ status.
 - Every request has a sequence number. A retry reuses it. The Next caches its last reply, so a repeated
   `WRITE` is answered from the cache and not written twice.
 - A CRC failure produces a NAK so the sender retries at once rather than waiting for a timeout.
-- The PC retries up to 8 times (timeout = 2 × wire time + 750 ms), then resets the link. A partly written
+- The PC retries up to 8 times (timeout = 2 × wire time + 750 ms; most requests that touch the SD card,
+  including READ and WRITE, add 10 s), then resets the link. The Next drops the link after 10 s with no valid frame, so a
+  lost READ/WRITE reply is never retried before that. `NextLink.QuickRetryTimeout` (off by default; bench
+  `--quick-retry`) gives READ and WRITE `QuickRetryAttempts` (3) first attempts of 2 × wire time + that value, and
+  logs each request answered after a quick timeout. A partly written
   file is deleted on the Next (aborted write) and, on the PC, goes to a `*.nxft-part` file that is only
   renamed when complete.
 
@@ -189,7 +199,9 @@ on the dead link, at the last confirmed offset, through `IResumableFileSystem` (
 resume on a partial file the Next kept); the PC side and its `.nxft-part` file stay open, and bytes already read but
 not confirmed written are kept and re-sent. `TransferJob.Resumes` counts resumes, and each one adds a warning. A
 Next without the resume capability behaves as before (the job fails). The simulator's `DropLinkAfterBytes` and
-`ReconnectDelay` options reproduce this in the tests.
+`ReconnectDelay` options reproduce this in the tests. `HoldReadReplyTail` / `HeldTailBytes` / `ReleaseHeldTail`
+(CLI `--hold-tail n,…`, `--lose-tail`) withhold the last bytes of chosen READ replies, as the ESP does at a Next→PC
+stall, and either send them with the next reply or lose them.
 
 ### 3.6 Next-side memory
 

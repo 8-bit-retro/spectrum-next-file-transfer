@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-24 (`NXFT.NEX 0.9.4` built, **not yet on hardware**; phase 6 reopened for the Next→PC ESP stall, see 6e; phase 7 after). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-24 evening (`NXFT.NEX 0.9.6` on the Next; **phase 6 closed**, stall traced to the ESP's transparent-mode flush, resume is the fix in use; phase 7 next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -13,6 +13,8 @@ Last updated: 2026-11-24 (`NXFT.NEX 0.9.4` built, **not yet on hardware**; phase
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation (ESP firmware; baud switch is a trigger), hang fixed; 6f: resume after link loss, `NXFT.NEX 0.9.6`, hardware 20/20 verified with resumes (8 KiB chunks deferred) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
+
+Phase 6 **closed 2026-11-24**: stall traced to the ESP's transparent-mode flush (see 6f); resume is the fix in use.
 
 ## Decisions and findings (beyond docs/plan.md)
 
@@ -486,12 +488,114 @@ control on issue 5 as "pending validation" (we found it ignored). Forum question
   per MiB, with the link idle) then 5 s settle. Unexplained; worth a trace of the first requests of a job.
 - Same drop offsets in two Next→PC runs (888,832 and 929,792 B in runs 7 and 10). Possibly chance; watch for it.
 
+**Upload stall trace (2026-11-24 evening, same NXFT 0.9.6, issue 5, 2 Mbaud, chunk 4096, settle 5, 1 MiB):**
+- New tooling: `NextLink.Trace` (off by default; every send with attempt and timeout, each socket read and the
+  frames decoded from it, timeouts, NAKs, stale replies, CRC errors, the fault) and bench `--trace S` (wire trace
+  plus every file-system call start/end, from settle start until S s into the job and for S s after each resume).
+- **Not reproduced: 8/8 uploads clean, 0 resumes, CRC OK**: 4 with `--trace 8` (32.7–39.2 KB/s) and 4 without
+  (33.9–39.1 KB/s). Trace of every job start: Stats reset → Stat → Status → OpenWrite (≈ 257 ms) → Write, all first
+  try; no timeout, NAK, stale reply or CRC error; Next `retries=0`. Same sequence and conditions as the 6f U2 run
+  (CRC-32 then 5 s settle before each job), so the "systematic" stall depends on session conditions, not on the
+  job's first requests. The earlier 6f session (`U` log, CRC step failing on the `--expect` path bug) stalled 5/10,
+  and 6e already saw the background stall rate vary between sessions.
+- **Second batch, 10 runs with `--trace 8`: 10/10 clean, 0 resumes**, 28.5–39.9 KB/s (median ≈ 37.5); no timeout,
+  NAK, CRC error or link loss; Next `retries=0` throughout. Run 5 (28.5 KB/s) was slow in Next `rx` (43 vs ≈ 32 ms)
+  and `gap` (46 vs ≈ 30 ms) with normal SD time, i.e. Wi-Fi/TCP delivery, not the card. Session total **18/18**
+  uploads clean (6f: 10/10 stalled). The 0-byte stall is not systematic; treat it as part of the session-dependent
+  ESP stall rate (6e) unless a trace shows otherwise.
+- **Next→PC, 10 runs with `--trace 8`: all 10 hash OK; 7 runs stalled (8 stalls, 0–2 per run)**, 12–51 KB/s
+  (clean runs 47–51 KB/s). All stalls fell within ~0.5–8 s of a job start or resume; every link loss surfaced as
+  "No reply from the Next to Ping after 8 attempts" ≈ 20 s after the last good frame. Three stalls are cleanly in
+  the trace window, and **all three are a truncated READ reply**: the 4103 B frame arrived as 2920 + 1136 B (47 B
+  missing) once and 2920 + 1171 B (12 B missing) twice, then nothing. So the ESP forwarded most of the frame to
+  TCP and kept the tail; the stall begins mid-frame, ESP→PC. (Three more only seem to end at the window's edge, two
+  are ambiguous.)
+- **Consequence for 6e's "junk 0 bad 0":** while a READ is outstanding the PC sends nothing for 10.8 s (the link gate
+  blocks pings), and the Next drops the link after 10 s of silence. So the Next seeing nothing during a stall does
+  not show that the ESP's PC→Next direction was frozen: nothing was sent. `uart 16` (port 0x133B read live at the
+  loss: TX empty, no RX data, no overflow/framing) fits the same picture: the Next had pushed the whole 4103 B
+  reply out of its UART, the PC received only 4056/4091 B of it, so **the ESP holds the tail**; and nothing arrived
+  from the PC because the PC sent nothing. Whether a prompt retry would get through (and flush the held tail) is
+  untested.
+- Bench `--trace` now keeps the last 400 trace lines outside the window and writes them out at every link loss,
+  then opens the window for the reconnect.
+- **Quick retry (built, not yet on hardware):** `NextLink.QuickRetryTimeout` / `QuickRetryAttempts` (default 3),
+  READ and WRITE only, off by default; bench `--quick-retry MS[:N]` (shown in the `Bench:` and `===` lines). A
+  request answered after a quick timeout logs `Read seq N: no reply in … ms; answered on try K, … ms after the first
+  send.` No Next change: a retry with the same seq is answered from the cached reply. Simulator models the stall
+  (`--hold-tail`, `--lose-tail`). Simulator smoke at 1000 ms: tail released → original frame completes on try 2,
+  cached resend arrives as `stale`; tail lost → CRC error → NAK → answered on try 3 (1.7 s), 0 resumes. A leftover
+  synthetic NAK makes the next request retry once (harmless, existing behaviour). Tests 79/79 (3 new).
+  How to read the hardware run: answered on try 2 with a `stale` duplicate = the ESP flushed the held tail on new
+  traffic; answered after a CRC error = the tail was lost but PC→Next still worked; still a link loss = the ESP is
+  frozen both ways, and the Next's `junk/bad/uart` now means something, since the PC sent during the silence.
+- **Quick retry on hardware (Next→PC, 10 runs, `--quick-retry 1000 --trace 8`, `Q10.log`): 10/10 hash OK; 6 stalls
+  caught by the quick retry, every one answered on try 2 (~1.08 s after the first send)**, so the PC→ESP→Next path
+  works during a stall. But 5 of the 6 then lost the link ~27 s later via the automatic step-down (below), and one via
+  "No reply to Ping after 8 attempts"; resumes 0–2 per run, 11–52 KB/s. Net: not yet better than without it.
+- **What the trace shows — the ESP stops flushing on its own and falls one reply behind.** Read seq 104: 2920 +
+  1172 B arrive (11 B held). The retry goes out; at once 2920 B arrive = the held 11 B (original frame completes) +
+  the first 2909 B of the cached resend, then 1190 B, i.e. the resend is held back by 4 B in turn. From then on
+  *every* reply (Pong, Status ack) arrives only when the PC sends its next frame: each request times out once
+  (~0.8 s), its retry releases the previous reply (`stale`), and so on. The ESP's UART→TCP idle flush has stopped;
+  it only sends when a full 2920 B segment fills, or when data arrives from the PC.
+- **Then the step-down kills the link:** those retries exceed the step-down limit (> 3 in 64) ~5 s after the stall;
+  `SET_BAUD` to 921600 meets the same lag, "did not verify", and the revert to 2 Mbaud fails too → link loss →
+  ESP reset + reconnect (which clears the ESP state).
+- **Next ideas (not built):** (1) nudge: when a reply is overdue (e.g. a partial frame and no bytes for ~50–100 ms),
+  send a single non-SOF byte that the Next discards as junk, so the ESP flushes, instead of a full retry; (2) do not
+  count a request as retried for the step-down when its late original reply turns up (`stale`): lag is not line
+  noise; (3) find out whether the ESP ever leaves the no-flush state by itself, or only on reset.
+- **Timeout mismatch (found while tracing, not changed):** a Write/Read waits `SlowOperation` 10 s + wire time
+  (≈ 10.8 s) before its first retry, but the Next declares the link lost after 10 s of silence (`main.c`) and resets
+  the ESP. So any single lost bulk frame becomes a full stall + resume; it can never be retried in place. A shorter
+  first-attempt timeout for Write/Read (SD work is ~25 ms per 4 KiB) would let a one-off loss retry; it would not
+  help when the ESP passthrough freezes outright (6e: `junk 0 bad 0`).
+
+**Phase 6 closed (2026-11-24).** Transfers are reliable (resume; every bench run today completed with a matching
+hash/CRC: 18/18 up, 30/30 down); throughput is 46–52 KB/s clean, lower when the ESP stalls. The stall is an ESP AT
+1.2.0.0 transparent-mode flush fault (above); workarounds tried on the PC side do not beat resume. Carried forward:
+
 **Next steps:**
-1. Trace the first requests of an upload job to find the systematic 0-byte stall.
+1. ~~Trace the first requests of an upload job~~ (done; not reproduced). Keep `--trace 8` on hardware runs so the
+   next stall is caught with its preceding frames.
+1a. If throughput under stalls matters later: force an early reconnect on the first quick-retry recovery, or bench
+   ESP normal mode for Next→PC replies (see the note below).
 2. Reduce stalls after a resume: e.g. settle after a reconnect, or reconnect at a lower baud and step up later.
 3. Trim the Next code (stack margin 521 B).
 4. Optional: 115200 with no baud switch at all (does the stall happen without any switch?).
 5. Repeat on issue 4 and issue 2.
+
+**Last attempt: nudge + no step-down (2026-11-24, `N10.log`; bench `--nudge 150 --no-stepdown --quick-retry 1000`):
+failed.** `NextLink.NudgeAfter` sends one 0x00 byte (the Next drops it while hunting SOF) after 150 ms of silence
+while a reply is awaited; `--no-stepdown` sets `AutoStepDown = false`. 10/10 hash OK, but: runs 6–8 and 10 clean
+(46–52 KB/s), runs 1, 3, 5 ≈ 16–17 KB/s with resumes, run 2 9 KB/s, run 4 **2.3 KB/s**, run 9 **1.0 KB/s (17 min)**;
+7,783 nudges. Findings:
+- **A nudge does not release the held data**; requests still needed the full 1 s retry (Read seq 81, 85, 89 … each
+  "answered on try 2"). So the ESP flushes when more **UART data from the Next** arrives (the Next's cached resend),
+  not on TCP data from the PC.
+- **The no-flush state persists until the ESP is reset.** With the step-down off nothing reset it, and the link
+  limped for minutes. The link loss → ESP reset → resume path is what actually clears it.
+- Consequence: the app keeps its defaults (no quick retry, no nudge, step-down on). The options stay in `NextLink`
+  and the bench (off by default) for future work. Simulator `--hold-tail` now releases on any inbound data.
+- **Idea for later, not built:** treat the first quick-retry recovery as "ESP stuck" and force the reconnect at once
+  (the Next resets its ESP) instead of waiting ~20 s for the silence timeout; each stall would cost a reconnect
+  (~3–13 s) instead of ~20 s plus a reconnect. Or remove the cause with normal mode (below).
+
+**ESP transparent mode vs normal mode (note, 2026-11-24).** NXFT uses transparent mode (`AT+CIPMODE=1` +
+`AT+CIPSEND`) since phase 4 (plan.md): the UART carries the raw protocol stream both ways, so the Next needs no
+`+IPD,<n>:` parsing on receive and no `AT+CIPSEND=<n>` / `>` / `SEND OK` handshake per reply: least code, stack and
+latency on the Z80. It was chosen up front and **never measured against normal mode**; status.md listed normal mode as
+"considered, not taken" without a reason, and the Nexus 1.7 analysis (which uses normal mode only, ≤ 115200)
+recommended benching it first.
+- Phase 6 traces put the Next→PC stall **inside transparent mode**: the ESP decides when to flush UART data to TCP
+  (a full ~2920 B segment, or an idle gap), and that idle flush stops; it then flushes only when data arrives from the
+  PC. In normal mode the Next states the length of every send and the ESP transmits it when complete — no idle-flush
+  decision — so normal mode would most likely avoid the fault rather than work round it. Inference, untested.
+- Cost of normal mode: a Next send path that splits a 4103 B reply into ≤ 2048 B `CIPSEND`s (AT 1.2 limit, per the
+  Nexus analysis), and a `+IPD` parser on receive (the mode is per connection, both directions); a Next build with
+  ~521 B of stack left; an estimated 10–25 % below clean transparent throughput (handshake per send). Roughly a day.
+- Suggested first step if reopened: bench only the Next→PC READ reply via `AT+CIPSEND` at 2 Mbaud (Nexus idea 1).
 
 **Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
 and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better

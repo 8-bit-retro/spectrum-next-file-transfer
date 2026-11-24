@@ -720,3 +720,76 @@ public class ResumeTests
         Assert.Equal(2, job.Resumes);
     }
 }
+
+/// <summary>Quick retry (status.md 6f): the ESP sometimes withholds the tail of a READ reply; a prompt retry must recover
+/// it well inside the Next's 10 s silence limit, without a link loss.</summary>
+public class QuickRetryTests
+{
+    private const int Size = 64 * 1024;
+
+    private static async Task<(Rig Rig, List<string> Log)> StartAsync(SimulatorOptions options)
+    {
+        var rig = await Rig.StartAsync(options);
+        rig.Connection.Link.QuickRetryTimeout = TimeSpan.FromMilliseconds(300);
+        var log = new List<string>();
+        rig.Server.Log += (_, line) => { lock (log) log.Add(line); };
+        return (rig, log);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HeldReadTail_IsRecoveredWithoutLinkLoss(bool released)
+    {
+        var (rig, log) = await StartAsync(new SimulatorOptions { HoldReadReplyTail = [5], ReleaseHeldTail = released });
+        await using var _ = rig;
+        var data = Rig.RandomBytes(Size, 21);
+        File.WriteAllBytes(rig.SimPath("D:/held.bin"), data);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/held.bin"], rig.Local, rig.PcRoot);
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(data, File.ReadAllBytes(rig.PcPath("held.bin")));
+        Assert.Equal(0, job.Resumes);
+        Assert.Equal(1, rig.Sim.Connections);
+        Assert.False(rig.Connection.Link.IsFaulted);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        lock (log)
+            Assert.Contains(log, l => l.StartsWith("Read seq", StringComparison.Ordinal) && l.Contains("answered on try", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HeldReadTail_IsFlushedByANudge()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { HoldReadReplyTail = [5] });
+        rig.Connection.Link.NudgeAfter = TimeSpan.FromMilliseconds(100);
+        var data = Rig.RandomBytes(Size, 23);
+        File.WriteAllBytes(rig.SimPath("D:/nudge.bin"), data);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/nudge.bin"], rig.Local, rig.PcRoot);
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(data, File.ReadAllBytes(rig.PcPath("nudge.bin")));
+        Assert.Equal(0, job.Resumes);
+        Assert.True(rig.Connection.Link.Statistics.Nudges >= 1);
+        Assert.Equal(0, rig.Connection.Link.Statistics.Retries);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+    }
+
+    [Fact]
+    public async Task DroppedWriteAcks_UploadIsIdentical()
+    {
+        var (rig, _) = await StartAsync(new SimulatorOptions { DropReply = 0.05, Seed = 7 });
+        await using var __ = rig;
+        var data = Rig.RandomBytes(Size, 22);
+        File.WriteAllBytes(rig.PcPath("up.bin"), data);
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("up.bin")], rig.Next, "C:/");
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(data, File.ReadAllBytes(rig.SimPath("C:/up.bin")));
+        Assert.Equal(0, job.Resumes);
+    }
+}

@@ -14,12 +14,23 @@ internal static class InFlight
     private static readonly ConcurrentDictionary<long, (string What, long Started)> Calls = new();
     private static long _next;
 
+    /// <summary>Optional call trace (--trace): logs each tracked call as it starts and ends.</summary>
+    public static Action<string>? Trace { get; set; }
+
     public static async Task<T> Track<T>(string what, Func<Task<T>> call)
     {
         var id = Interlocked.Increment(ref _next);
-        Calls[id] = (what, Stopwatch.GetTimestamp());
+        var started = Stopwatch.GetTimestamp();
+        Calls[id] = (what, started);
+        Trace?.Invoke($"call {what}");
+        var outcome = "ok";
         try { return await call(); }
-        finally { Calls.TryRemove(id, out _); }
+        catch (Exception ex) { outcome = $"{ex.GetType().Name}: {ex.Message}"; throw; }
+        finally
+        {
+            Calls.TryRemove(id, out _);
+            Trace?.Invoke($"done {what} in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms: {outcome}");
+        }
     }
 
     public static Task Track(string what, Func<Task> call) => Track(what, async () => { await call(); return 0; });

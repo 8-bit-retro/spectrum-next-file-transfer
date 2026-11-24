@@ -27,6 +27,8 @@ for (var i = 0; i < args.Length; i++)
         case "--corrupt": options.CorruptInbound = options.CorruptOutbound = double.Parse(Next()); break;
         case "--drop": options.DropReply = double.Parse(Next()); break;
         case "--chunk": options.ChunkSize = ushort.Parse(Next()); break;
+        case "--hold-tail": options.HoldReadReplyTail = [.. Next().Split(',').Select(int.Parse)]; break;
+        case "--lose-tail": options.ReleaseHeldTail = false; break;
         default:
             Console.Error.WriteLine($"Unknown argument {args[i]}");
             return 2;
