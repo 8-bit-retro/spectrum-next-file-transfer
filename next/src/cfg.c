@@ -5,6 +5,9 @@
  *   port=2350
  *   drives=CDM          only these drive letters are offered (probing unmapped letters can hang)
  *   baud=921600         last link rate the PC confirmed (written by NXFT, offered to the PC in HELLO)
+ *   txpace=64,300       experimental: replies go out in 64-byte blocks with a 300 us gap after each
+ *   flow=1              experimental: ESP flow control above 115200 (AT+UART_CUR flag 1..3) + Next RTS/CTS
+ * Re-read when the PC overwrites the file (rpc.c, CLOSE), so the bench can switch options live.
  */
 #include <string.h>
 #include <arch/zxn/esxdos.h>
@@ -17,6 +20,8 @@ static char cfg_port[6];
 char cfg_drives[17];
 static char cfg_baud_text[9];
 uint32_t cfg_baud;
+uint16_t cfg_pace_n, cfg_pace_us;
+uint8_t cfg_flow;
 
 uint8_t parse_ip(const char *s, uint8_t *ip)
 {
@@ -37,6 +42,14 @@ uint8_t parse_ip(const char *s, uint8_t *ip)
     return 1;
 }
 
+static const char *parse_u16(const char *s, uint16_t *v)
+{
+    *v = 0;
+    while (*s >= '0' && *s <= '9')
+        *v = *v * 10 + (uint16_t)(*s++ - '0');
+    return s;
+}
+
 static void copy_value(char *dst, const char *src, uint8_t max)
 {
     uint8_t n = 0;
@@ -54,6 +67,8 @@ void cfg_read(void)
 
     cfg_ip[0] = cfg_port[0] = cfg_drives[0] = cfg_baud_text[0] = 0;
     cfg_baud = 0;
+    cfg_pace_n = cfg_pace_us = 0;
+    cfg_flow = 0;
     for (i = 0, h = 0xFF; i < 2 && h == 0xFF; ++i)
         h = esx_f_open(cfg_paths[i], ESX_MODE_R | ESX_MODE_OPEN_EXIST);
     if (h == 0xFF)
@@ -78,6 +93,14 @@ void cfg_read(void)
             copy_value(cfg_drives, line + 7, sizeof cfg_drives - 1);
         else if (strncmp(line, "baud=", 5) == 0)
             copy_value(cfg_baud_text, line + 5, sizeof cfg_baud_text - 1);
+        else if (strncmp(line, "txpace=", 7) == 0) {
+            const char *q = parse_u16(line + 7, &cfg_pace_n);
+            if (*q == ',')
+                parse_u16(q + 1, &cfg_pace_us);
+            if (cfg_pace_us > 2000)
+                cfg_pace_us = 2000;
+        } else if (strncmp(line, "flow=", 5) == 0 && line[5] >= '0' && line[5] <= '3')
+            cfg_flow = (uint8_t)(line[5] - '0');
     }
     for (line = cfg_baud_text; *line >= '0' && *line <= '9'; ++line)
         cfg_baud = cfg_baud * 10 + (uint32_t)(*line - '0');
@@ -98,9 +121,29 @@ uint8_t cfg_load(uint8_t *ip, uint16_t *port)
     return 1;
 }
 
+void cfg_apply(void)
+{
+    char msg[40], *p = str_cpy(msg, "Options:");
+    uart_pace_n = cfg_pace_n;
+    uart_pace_loops = cfg_pace_us + (cfg_pace_us >> 4);   /* 26 T = 0.93 us at 28 MHz; no division helper */
+    if (cfg_pace_n) {
+        p = str_cpy(p, " txpace ");
+        p = fmt_u32(p, cfg_pace_n);
+        *p++ = ',';
+        p = fmt_u32(p, cfg_pace_us);
+    }
+    if (cfg_flow) {
+        p = str_cpy(p, " flow ");
+        p = fmt_u32(p, cfg_flow);
+    }
+    if (!cfg_pace_n && !cfg_flow)
+        str_cpy(p, " none");
+    scr_event(msg);
+}
+
 void cfg_save(const uint8_t *ip, uint16_t port)
 {
-    char buf[96];
+    char buf[160];
     char *p;
     uint8_t h, i;
 

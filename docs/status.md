@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-23 (`NXFT.NEX 0.9.3`; phase 6 closed after checkpoint 2b; phase 7 next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-24 (`NXFT.NEX 0.9.4` built, **not yet on hardware**; phase 6 reopened for the Next→PC ESP stall, see 6e; phase 7 after). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-23 (`NXFT.NEX 0.9.3`; phase 6 closed after checkpoint 2b; 
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; **closed** (8 KiB chunks deferred) |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation, `NXFT.NEX 0.9.4` built, hardware run pending (8 KiB chunks deferred) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -325,6 +325,63 @@ PC→Next chunk 2048 (0.9): 28.6 KB/s, 0 errors (4096 at 2a: 38.5 KB/s). RTT ≈
   0.8's 19.6 s. Nothing in the 0.8 → 0.9.3 READ path explains it; suspected PC-side variance (e.g. Defender scanning the
   overwritten file). Re-measure when next on hardware.
 - Not run: PC→Next at 4096 on 0.9.3; chunks 2920 / 3072.
+
+## Phase 6e — Next→PC stall investigation (2026-11-24, issue 5 board)
+
+**Test boards:** all results so far are on a Next **issue 5** board (KS, core 3.03.03, ESP AT 1.2.0.0). The user
+will repeat on **issue 4** and **issue 2**. Record the board issue with every hardware result.
+
+**Tooling (committed 2026-11-24):**
+- `pc/src/NextTransfer.Bench` — headless bench (see architecture.md §2.3). Example:
+  `NextTransfer.Bench.exe --src D:/NXFT/rand1m.bin --dst <PC dir> --expect <local rand1m.bin> --runs 6 --settle 20
+  --set "2000000:0:4096" --set "2000000:0:4096 txpace=64,300" --log <file>`. Sets are
+  `"<maxBaud>:<readDelayMs>:<chunk> [NXFT.CFG options]"`; it rewrites the Next's NXFT.CFG per set and restores it at
+  the end. `--upload <local> D:/NXFT/NXFT.NEX --require-version 0.9.4` deploys first and waits for the user to restart
+  NXFT. Run it from Bash in the background with output to a file in the scratchpad; the WPF app must be closed.
+- App: every job involving the Next now logs a start line and, if it doesn't complete, bytes done + error
+  (failed jobs used to leave no trace in `app.log`). Re-probe now steps *down* when Max baud is lowered.
+- Test file `rand1m.bin` (SHA-256 `fd3567e8…`) is at `D:/NXFT/rand1m.bin` on the Next; the PC copy lives in the
+  session scratchpad (regenerate or copy it back from the Next with the app if the scratchpad is gone).
+
+**Bench results (NXFT 0.9.3, chunk 4096, 1 MiB Next→PC, issue 5):**
+
+| Setting | Result |
+|---|---|
+| 2 Mbaud, read delay 20, copy started right after the baud switch | 0/3 (stalled at 28 KB, 0, 96 KB) |
+| 2 Mbaud, read delay 0, started right after the switch | 0/3 (one failed during the switch itself) |
+| 921600, read delay 0, started right after the switch | 2/3 (37.8 / 36.9 KB/s) |
+| **2 Mbaud, 20 s settle before each copy** | **2/3** (52.6 / 48.8 KB/s; one stall at 672 KB) |
+| 921600, 10 s settle | 3/4 (38.6 KB/s; one stall at 292 KB) |
+
+- Two effects: the ESP is very fragile for a while **after a baud switch**, and there is a **background stall rate**
+  (~1 per 2–4 MB) that a lower rate does not remove. Read delay does not help. 921600 is slower and not clearly safer.
+- At every stall the Next showed `junk 0 bad 0 uart 16`. Core 3.x port 0x133B (read): bit 7 break, 6 framing error
+  (clears on read), 5 byte after error, **4 TX empty**, 3 RX 3/4 full, 2 RX overflow (clears on read), 1 TX full,
+  0 RX data. So 16 = TX empty only: the Next sent everything and received nothing — the **ESP passthrough froze**
+  in both directions while its TCP side stayed up. Port 0x163B (frame, hard reset 0x18): bit 7 reset Tx/Rx + FIFOs,
+  6 break, **5 hardware flow control** ("the esp only honours flow control on an issue 4 board"), 4:3 bits/frame,
+  2 parity enable, 1 odd parity, 0 two stop bits. (MrKWatkins' ports.txt is older: no FIFOs, bits 3–7 undefined.)
+- Hypothesis: the ESP's small UART RX FIFO overflows while it takes unbroken 4 KiB READ replies during Wi-Fi TX.
+
+**NXFT 0.9.4 (built, `next/build.ps1` clean, `__code_l_xcc_size` 0; BSS end 0xFA9A → ≈ 1.2 KB stack, down from
+2.2 KB: +753 B C, +175 B asm, +70 B rodata — acceptable for the experiment, trim before release):**
+- NXFT.CFG `txpace=<bytes>,<us>` (paced `uart_write`: wait TX empty, then a 26-T loop ≈ 0.93 µs) and `flow=<0..3>`
+  (0x163B bit 5 + `AT+UART_CUR=…,<flow>`, only above 115200). Both off by default; kept by `cfg_save`.
+- Hot reload: a normal CLOSE of a written `…SYS/NXFT.CFG` re-reads it and shows "Options: …" (pacing applies at once,
+  flow from the next baud switch — the bench re-switches the link when `flow` changes).
+- TX waits time out after `uart_gap` frames (`uart_tx_stuck`); `uart_getc` / slow `uart_read` keep 0x133B bits
+  2/5/6 in `uart_err`; link-lost shows `err N` and `stuck`; `esp_init` resets the UART via 0x163B.
+- Verified only by build + bench dry run against the simulator (the simulator does not run Next code).
+
+**Next steps:**
+1. Deploy 0.9.4 with the bench (`--upload … --require-version 0.9.4`; user then BREAK → Y and reruns NXFT; check the
+   title says 0.9.4 and "Options: none" appears).
+2. Matrix, 2 Mbaud, chunk 4096, settle 20, 6 runs each: baseline; `txpace=64,300`; `txpace=256,500`; `flow=1`;
+   `flow=3`. Ask the user to confirm an "Options:" line per set and report any link-lost text. Then the best option
+   with no settle (post-switch case).
+3. Whatever the result: PC resume after link loss (reopen and continue from the last confirmed offset), and possibly
+   a pause after each baud switch before the first data request.
+4. Repeat on issue 4 and issue 2.
 
 **Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
 and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better

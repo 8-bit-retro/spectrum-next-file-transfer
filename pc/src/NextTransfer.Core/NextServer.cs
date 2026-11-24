@@ -139,6 +139,15 @@ public sealed class NextConnection : IAsyncDisposable
         if (!Info.SupportsBaud)
             return Link.Baud;
 
+        if (Link.Baud > maxBaud)
+        {
+            // The cap was lowered while connected (re-probe): drop to the highest rung within it.
+            var target = ProtocolConstants.BaudLadder.Where(r => r <= maxBaud).DefaultIfEmpty(ProtocolConstants.BaudLadder[0]).Max();
+            var down = await Link.ChangeBaudAsync(target, ct);
+            log?.Invoke($"{target:N0} baud (cap): {down}.");
+            return Link.Baud;
+        }
+
         var stored = (int)Info.StoredBaud;
         if (stored > Link.Baud && stored <= maxBaud && ProtocolConstants.BaudLadder.Contains(stored))
         {

@@ -158,6 +158,7 @@ static uint8_t serve_step(void)
         hot = 0;                      /* the awaited frame has started: rendering is safe again afterwards */
     if (r == RX_OK) {
         last_rx = FRAMES;
+        uart_err = uart_tx_stuck = 0;
         revert_armed = 0;             /* any valid frame: the PC can hear us at this rate */
         if (!link_up)
             ui_connected();
@@ -204,12 +205,16 @@ static uint8_t serve_step(void)
         last_rx = FRAMES;
     } else if ((uint16_t)(FRAMES - last_rx) > 10 * FPS) {
         /* Diagnostics: stray bytes and bad frames since the last good one tell silence from a rate mismatch. */
-        char msg[64], *p = str_cpy(msg, "Link lost: 10 s silent, junk ");
+        char msg[80], *p = str_cpy(msg, "Link lost: 10 s silent, junk ");
         p = fmt_u32(p, rx_junk);
         p = str_cpy(p, " bad ");
         p = fmt_u32(p, rx_bad);
         p = str_cpy(p, " uart ");
-        fmt_u32(p, UART_STAT);
+        p = fmt_u32(p, UART_STAT);
+        p = str_cpy(p, " err ");
+        p = fmt_u32(p, uart_err);
+        if (uart_tx_stuck)
+            str_cpy(p, " stuck");
         scr_event(msg);
         return 1;
     }
@@ -365,6 +370,7 @@ int main(void)
         t_put(ROWS / 2, 0, C_NORMAL, " " NXFT_APP_VERSION " - reading drives...", COLS);
         fs_scan_drives();
         ui_init();
+        cfg_apply();
         run();
         rpc_reset();
         if (old_alert)

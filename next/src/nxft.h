@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.9.3"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.4"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -119,6 +119,14 @@ int16_t uart_getc(void);                     /* -1 if the RX FIFO is empty */
 void uart_write(const void *p, uint16_t n);
 uint16_t uart_read(void *p, uint16_t n);     /* returns bytes read; short on timeout */
 void uart_flush(void);
+void uart_set_frame(uint8_t f) __z88dk_fastcall; /* port 0x163B */
+#define UART_FRAME_8N1   0x18
+#define UART_FRAME_FLOW  0x20                    /* hardware flow control (RTS/CTS) */
+#define UART_FRAME_RESET 0x80                    /* reset Tx/Rx, empty both FIFOs */
+extern uint16_t uart_pace_n;                     /* TX pacing: bytes per block, 0 = off */
+extern uint16_t uart_pace_loops;                 /* TX pacing: 26-T loops per gap */
+extern uint8_t uart_tx_stuck;                    /* set when the TX FIFO never freed (flow control) */
+extern uint8_t uart_err;                         /* OR of status bits 2/5/6 seen (overflow, framing) */
 uint32_t uart_set_baud(uint32_t baud);       /* main.c: sets the prescaler, returns the rate actually produced */
 uint32_t uart_baud_round(uint32_t baud);     /* the rate uart_set_baud(baud) would produce */
 
@@ -250,6 +258,9 @@ uint8_t esp_set_baud(uint32_t baud);          /* leaves/re-enters transparent mo
 /* ---- cfg.c ---- */
 extern char cfg_drives[17];                   /* "drives=" letters, empty = probe C..P */
 extern uint32_t cfg_baud;                     /* "baud=": last confirmed link rate, 0 = none */
+extern uint16_t cfg_pace_n, cfg_pace_us;       /* "txpace=<bytes>,<us>": paced TX, 0 = off */
+extern uint8_t cfg_flow;                       /* "flow=0..3": ESP flow control above 115200, 0 = off */
+void cfg_apply(void);                          /* pacing into the UART driver; shows "Options: ..." */
 void cfg_read(void);
 uint8_t cfg_load(uint8_t *ip, uint16_t *port);
 void cfg_save(const uint8_t *ip, uint16_t port);

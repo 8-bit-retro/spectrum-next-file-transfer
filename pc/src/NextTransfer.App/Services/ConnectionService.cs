@@ -1,6 +1,7 @@
 using System.IO;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Threading;
@@ -130,6 +131,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         _jobStartedAt = Stopwatch.GetTimestamp();
         if (_server?.Current is not { } c || !InvolvesNext(job))
             return;
+        AppendLog($"Job {job.Id} started: {job.Title}, {c.Link.Baud} baud, chunk {c.Link.ChunkSize}");
         c.JobRunning = true;
         c.Link.Profile.Reset();
         await c.GetStatsAsync(reset: true);
@@ -137,12 +139,15 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
 
     private async Task OnJobEndedAsync(TransferJob job)
     {
+        var elapsed = Stopwatch.GetElapsedTime(_jobStartedAt);
+        if (job.State != TransferState.Completed && InvolvesNext(job))
+            AppendLog(string.Create(CultureInfo.InvariantCulture,
+                $"Job {job.Id} {job.State} after {job.BytesDone} B in {elapsed.TotalSeconds:F1} s: {job.Error ?? "-"}"));
         if (_server?.Current is not { } c || !InvolvesNext(job))
             return;
         c.JobRunning = false;
         if (c.Link.IsFaulted)
             return;
-        var elapsed = Stopwatch.GetElapsedTime(_jobStartedAt);
         var rows = c.Link.Profile.Snapshot();
         var stats = await c.GetStatsAsync(reset: false);
         var lines = PerfReport.Format($"job {job.Id} {job.Title} [{job.State}]", job.BytesDone, elapsed, c.Link.Baud, c.Link.ChunkSize, rows, stats);

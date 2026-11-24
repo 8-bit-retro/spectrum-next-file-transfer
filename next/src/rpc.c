@@ -133,6 +133,28 @@ static uint8_t alloc_handle(void)
     return 0;
 }
 
+/* Path ends in "SYS/NXFT.CFG" (any case)? */
+static uint8_t is_cfg(const char *path)
+{
+    static const char tail[] = "SYS/NXFT.CFG";
+    uint16_t n = (uint16_t)strlen(path);
+    uint8_t i;
+    char c;
+    if (n < sizeof tail - 1)
+        return 0;
+    path += n - (sizeof tail - 1);
+    for (i = 0; i < sizeof tail - 1; ++i) {
+        c = path[i];
+        if (c >= 'a' && c <= 'z')
+            c -= 32;
+        if (c == '\\')
+            c = '/';
+        if (c != tail[i])
+            return 0;
+    }
+    return 1;
+}
+
 static void close_handle(struct handle *h, uint8_t abort)
 {
     esx_f_close(h->esx);
@@ -436,7 +458,12 @@ uint8_t rpc_dispatch(void)
             err = E_BADHANDLE;
             break;
         }
-        close_handle(h, mode == 1);
+        if (h->mode == H_WRITE && mode != 1 && is_cfg(h->path)) {
+            close_handle(h, 0);
+            cfg_read();       /* the PC replaced NXFT.CFG: options (txpace, flow) take effect live */
+            cfg_apply();
+        } else
+            close_handle(h, mode == 1);
         fs_list_reset();
         break;
 

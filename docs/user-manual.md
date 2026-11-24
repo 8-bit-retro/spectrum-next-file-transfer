@@ -138,7 +138,13 @@ ip=192.168.1.10     the PC's address, if automatic finding fails
 port=2350
 drives=CD           only offer these drive letters
 baud=921600         last link speed the PC confirmed (written by NXFT)
+txpace=64,300       experimental (0.9.4): send in 64-byte blocks, 300 microsecond gap after each
+flow=1              experimental (0.9.4): hardware flow control above 115200 (1 = RTS, 3 = RTS+CTS)
 ```
+
+`txpace` and `flow` are test settings for the Next→PC stall on some boards; leave them out unless asked to
+try them. NXFT re-reads the file as soon as the PC copies a new `NXFT.CFG` over it, and shows the active
+options as "Options: ..." on the message row. If `flow=` makes the link hang, delete that line.
 
 If the Next freezes when NXFT starts, set `drives=CD` (or whichever letters you really use) so that it
 does not probe floppy-style drive letters that do not exist.

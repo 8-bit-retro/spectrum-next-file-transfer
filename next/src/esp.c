@@ -172,11 +172,27 @@ static uint8_t probe(void)
     return 0;
 }
 
+/* Flow control (NXFT.CFG flow=) is only used above 115200, so start-up and recovery never depend on it. */
+static uint8_t flow_for(uint32_t rate)
+{
+    return rate > 120000UL ? cfg_flow : 0;
+}
+
 static char *at_uart(char *cmd, uint32_t rate)
 {
     char *p = str_cpy(cmd, "AT+UART_CUR=");
     p = fmt_u32(p, rate);
-    return str_cpy(p, ",8,1,0,0");
+    p = str_cpy(p, ",8,1,0,");
+    *p++ = (char)('0' + flow_for(rate));
+    *p = 0;
+    return p;
+}
+
+/* Sets the Next's prescaler and its RTS/CTS to match what the ESP was told for this rate. */
+static uint32_t set_rate(uint32_t baud)
+{
+    uart_set_frame(flow_for(uart_baud_round(baud)) ? UART_FRAME_8N1 | UART_FRAME_FLOW : UART_FRAME_8N1);
+    return uart_set_baud(baud);
 }
 
 static uint8_t enter_transparent(void)
@@ -206,22 +222,22 @@ uint8_t esp_set_baud(uint32_t want)
     leave_transparent();
     at_uart(cmd, actual);
     if (esp_cmd(cmd, FPS) == R_OK) {      /* the OK still comes back at the old rate */
-        esp_baud = uart_set_baud(want);
+        esp_baud = set_rate(want);
         if (probe()) {
             link_baud = want;
             return enter_transparent();
         }
     }
     /* No answer at the new rate: go back, and if the ESP did switch after all, tell it blind. */
-    esp_baud = uart_set_baud(old);
+    esp_baud = set_rate(old);
     if (!probe()) {
-        uart_set_baud(want);
+        set_rate(want);
         at_uart(cmd, old_actual);
         uart_flush();
         send_str(cmd);
         send_str("\r\n");
         wait_frames(FPS / 5);
-        esp_baud = uart_set_baud(old);
+        esp_baud = set_rate(old);
         if (!probe())
             return 0;
     }
@@ -233,7 +249,9 @@ uint8_t esp_init(void)
     static char cifsr[48];
     char *q;
 
-    esp_baud = uart_set_baud(115200);
+    uart_set_frame(UART_FRAME_8N1 | UART_FRAME_RESET);   /* idle Tx/Rx, empty FIFOs, flow control off */
+    uart_set_frame(UART_FRAME_8N1);
+    esp_baud = set_rate(115200);
     link_baud = 115200;
     uart_flush();
 
@@ -338,7 +356,7 @@ uint8_t esp_disconnect(void)
     if (esp_baud != uart_baud_round(115200)) {
         at_uart(cmd, uart_baud_round(115200));
         esp_cmd(cmd, FPS);
-        esp_baud = uart_set_baud(115200);
+        esp_baud = set_rate(115200);
     }
     link_baud = 115200;
     if (!probe())

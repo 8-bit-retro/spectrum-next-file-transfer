@@ -88,7 +88,10 @@ pages. **Never deploy that build to hardware.**
 
 ### 2.3 Tools and docs
 
-`tools/cspect.ps1` launches the CSpect emulator. `tools/sync.ps1` deploys via NextSync (not currently used).
+`pc/src/NextTransfer.Bench` is a headless hardware bench: it hosts the PC side like the app and copies one Next file
+to the PC repeatedly for a matrix of settings (max baud, READ delay, chunk, NXFT.CFG options it uploads), checks the
+SHA-256 and logs where failed runs stopped (`--upload`/`--require-version` deploy a new NXFT first). The WPF app must
+be closed while it runs (both use TCP 2350). `tools/cspect.ps1` launches the CSpect emulator. `tools/sync.ps1` deploys via NextSync (not currently used).
 `docs/` holds this document, the protocol, the plan and the running status.
 
 ## 3. How it works
@@ -132,6 +135,14 @@ after replying to `ECHO` or `SET_BAUD`, or to any request while a write handle i
 draw until the next frame starts or 1 s passes; in the request window (frame complete, PC waiting) it draws
 at most every 1/4 s, so progress and the X key still work during a transfer. `uart_read` has a ~67 T/byte
 fast path for the same reason.
+
+The ESP's side is the open problem: at high rates its passthrough can freeze in both directions during Next→PC
+copies (status.md, phase 6). 0.9.4 adds two experimental NXFT.CFG options, both off by default because they are
+board-dependent: `txpace=<bytes>,<us>` makes `uart_write` wait for the TX FIFO to empty (port 0x133B bit 4) after
+each block and then pause, so the ESP sees gaps on the wire; `flow=<1..3>` sets port 0x163B bit 5 on the Next and
+the flow-control flag of `AT+UART_CUR` on the ESP, but only above 115200, so start-up and recovery never depend on
+it. With flow control on, a TX wait that never ends gives up after `uart_gap` frames (`uart_tx_stuck`) instead of
+hanging. `esp_init` resets the UART (0x163B bit 7) before talking to the ESP.
 
 ### 3.3.1 Changing baud
 
