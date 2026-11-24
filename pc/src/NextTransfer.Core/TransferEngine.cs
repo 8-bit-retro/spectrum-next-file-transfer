@@ -37,6 +37,8 @@ public sealed class TransferJob
     public int FilesTotal { get; internal set; }
     public int FilesDone { get; internal set; }
     public int FilesSkipped { get; internal set; }
+    /// <summary>Files whose CRC-32 matched after the copy (verify option).</summary>
+    public int FilesVerified { get; internal set; }
     public long BytesTotal { get; internal set; }
     public long BytesDone { get; internal set; }
     public string CurrentItem { get; internal set; } = string.Empty;
@@ -92,6 +94,9 @@ public sealed class TransferEngine : IAsyncDisposable
 
     /// <summary>Link losses one job survives before it fails.</summary>
     public int MaxResumes { get; set; } = 10;
+
+    /// <summary>After each file, compare CRC-32s of source and copy; a mismatch copies the file once more.</summary>
+    public bool VerifyCrc { get; set; }
 
     /// <summary>Asked for each name collision unless an "apply to all" answer is already recorded.</summary>
     public Func<ConflictInfo, Task<ConflictResolution>> ConflictResolver { get; set; } =
@@ -238,13 +243,13 @@ public sealed class TransferEngine : IAsyncDisposable
                 if (PathUtil.IsRoot(path))
                 {
                     // Whole drive: copy its contents into a folder named after the drive ("Next_C" / "PC_C").
-                    var folder = $"{(source.Side == Side.Next ? "Next" : "PC")}_{path[0]}";
+                    var folder = TopLevelName(source, path, job.Destination);
                     items.Add(new PlanItem(path, folder, new DirEntry(folder, FatAttributes.Directory, 0, null)));
                     await ExpandAsync(source, path, folder, items, job, ct);
                     continue;
                 }
                 var entry = await source.StatAsync(path, ct) ?? throw new ProtocolException(ErrorCode.NotFound, $"Not found: {path}");
-                var name = job.Destination.SanitiseName(PathUtil.GetName(path, source.Separator));
+                var name = TopLevelName(source, path, job.Destination);
                 items.Add(new PlanItem(path, name, entry));
                 if (entry.IsDirectory)
                     await ExpandAsync(source, path, name, items, job, ct);
@@ -278,6 +283,16 @@ public sealed class TransferEngine : IAsyncDisposable
 
             await progress.FileStartingAsync(item.RelativePath, ct);
             await CopyFileAsync(item, target, job, progress, ct);
+            if (VerifyCrc && !await VerifyAsync(job, item, target, ct))
+            {
+                // One more copy; a second mismatch fails the job (the bad file is left for inspection).
+                job._warnings.Add($"'{item.RelativePath}': CRC-32 mismatch, copied again.");
+                job.BytesTotal += item.Entry.Size;
+                await progress.FileStartingAsync(item.RelativePath, ct);
+                await CopyFileAsync(item, target, job, progress, ct);
+                if (!await VerifyAsync(job, item, target, ct))
+                    throw new IOException($"CRC-32 mismatch after copying twice: {target}");
+            }
             job.FilesDone++;
             copied.Add(item);
             await progress.FileDoneAsync(ct);
@@ -416,6 +431,15 @@ public sealed class TransferEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The name a top-level source item gets in the destination folder: a whole drive becomes a folder named after it
+    /// ("Next_C" / "PC_C"), anything else keeps its (sanitised) name.
+    /// </summary>
+    public static string TopLevelName(IFileSystem source, string path, IFileSystem destination) =>
+        PathUtil.IsRoot(path)
+            ? $"{(source.Side == Side.Next ? "Next" : "PC")}_{path[0]}"
+            : destination.SanitiseName(PathUtil.GetName(path, source.Separator));
+
     private static string CombineRelative(IFileSystem fs, string baseDir, string relative)
     {
         var path = baseDir;
@@ -521,6 +545,38 @@ public sealed class TransferEngine : IAsyncDisposable
         }
         // Keep byte totals honest if the file size differed from the listing.
         job.BytesTotal += done - item.Entry.Size;
+    }
+
+    /// <summary>
+    /// Compares the CRC-32 of the source and the copy, each computed where the file lives (the Next reads it back from
+    /// its card). True when they match, or when either side cannot compute a CRC.
+    /// </summary>
+    private async Task<bool> VerifyAsync(TransferJob job, PlanItem item, string target, CancellationToken ct)
+    {
+        if (job.Source is not IChecksumFileSystem || job.Destination is not IChecksumFileSystem)
+        {
+            // Say so once per job rather than skip in silence (a wrapper hid the interface on the bench, 2026-11-24).
+            const string notVerified = "Not verified: one side cannot compute a CRC-32.";
+            if (!job._warnings.Contains(notVerified))
+                job._warnings.Add(notVerified);
+            return true;
+        }
+        var name = job.CurrentItem;
+        job.CurrentItem = $"Verifying {item.RelativePath}";
+        JobChanged?.Invoke(this, job);
+        var (source, copy) = await WithResumeAsync(job, async () =>
+        {
+            // Re-read the file systems each attempt: a resume swaps in the new connection's.
+            var a = ((IChecksumFileSystem)job.Source).Crc32Async(item.SourcePath, ct);
+            var b = ((IChecksumFileSystem)job.Destination).Crc32Async(target, ct);
+            await Task.WhenAll(a, b);
+            return (a.Result, b.Result);
+        }, ct);
+        job.CurrentItem = name;
+        if (source != copy)
+            return false;
+        job.FilesVerified++;
+        return true;
     }
 
     private static async Task DisposeQuietlyAsync(IAsyncDisposable? d)

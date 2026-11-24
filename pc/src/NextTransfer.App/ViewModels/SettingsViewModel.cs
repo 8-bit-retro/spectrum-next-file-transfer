@@ -14,6 +14,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         ReadReplyDelay = s.ReadReplyDelay;
         Theme = s.Theme;
         ShowHiddenFiles = s.ShowHiddenFiles;
+        VerifyCrc = s.VerifyCrc;
     }
 
     public static IReadOnlyList<int> ChunkSizes { get; } =
@@ -44,6 +45,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool ShowHiddenFiles { get; set; }
 
+    [ObservableProperty]
+    public partial bool VerifyCrc { get; set; }
+
     public string? PortError => ParsedPort is null ? "Enter a port between 1 and 65535." : null;
 
     public int? ParsedPort => int.TryParse(TcpPort, out var p) && p is >= 1 and <= 65535 ? p : null;
@@ -58,6 +62,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.ReadReplyDelay = ReadReplyDelay;
         s.Theme = Theme;
         s.ShowHiddenFiles = ShowHiddenFiles;
+        s.VerifyCrc = VerifyCrc;
         return restart;
     }
 }

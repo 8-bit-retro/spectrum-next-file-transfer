@@ -1,0 +1,14 @@
+<Window x:Class="NextTransfer.App.Views.StagingDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Copying from the Next" SizeToContent="Height" Width="440" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <StackPanel Margin="20">
+        <TextBlock x:Name="Item" TextTrimming="CharacterEllipsis" Margin="0,0,0,8" />
+        <ProgressBar x:Name="Bar" Height="6" Maximum="1" Margin="0,0,0,8" />
+        <TextBlock x:Name="Detail" Style="{StaticResource MutedText}" Margin="0,0,0,16" />
+        <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,16"
+                   Text="The items are copied to a temporary folder first; the drop finishes when they are all here. Press Esc to cancel." />
+        <Button Content="Cancel" MinWidth="80" HorizontalAlignment="Right" IsCancel="True" Click="OnCancel" />
+    </StackPanel>
+</Window>

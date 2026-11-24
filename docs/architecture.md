@@ -55,9 +55,9 @@ conflict handling of its own.
 | Project | Role | Depends on |
 |---|---|---|
 | `NextTransfer.Protocol` | Frame codec (`Framing`), CRC-16 / CRC-32 (`Checksums`), message encoders and decoders (`Messages`, `Payload`), constants. Pure, no I/O. | nothing |
-| `NextTransfer.Core` | `NextServer` (TCP listener, UDP discovery responder), `NextLink` (request/response, sequence numbers, retries, timeouts, `LinkProfile` timing), `FileSystem` abstraction with `LocalFileSystem` and `NextFileSystem`, `TransferEngine` (queue, recursion, conflicts, move, cancel, progress), `UpcallDispatcher` (handles Next → PC requests) | Protocol |
-| `NextTransfer.App` | WPF UI, MVVM. `ConnectionService` wires server, engine and file systems. View models per pane, queue and settings. Behaviours for drag and drop and rubber-band selection. Recycle Bin via `SHFileOperation`. | Core, CommunityToolkit.Mvvm 8.4 |
-| `NextTransfer.Simulator` | Console "fake Next" speaking the protocol against a local folder, with baud throttling and fault injection (`--corrupt`, `--drop`). Lets the PC side be developed and tested without hardware. | Core |
+| `NextTransfer.Core` | `NextServer` (TCP listener, UDP discovery responder), `NextLink` (request/response, sequence numbers, retries, timeouts, `LinkProfile` timing), `FileSystem` abstraction with `LocalFileSystem` and `NextFileSystem` (both `IChecksumFileSystem`), `TransferEngine` (queue, recursion, conflicts, move, cancel, progress, CRC-32 verify), `StagingArea` (drag-out temp folders), `UpcallDispatcher` (handles Next → PC requests) | Protocol |
+| `NextTransfer.App` | WPF UI, MVVM. `ConnectionService` wires server, engine and file systems. View models per pane, queue and settings. Behaviours for drag and drop (including drag-out to Explorer) and rubber-band selection. Recycle Bin via `SHFileOperation`. Published as one self-contained exe by `pc/publish.ps1`. | Core, CommunityToolkit.Mvvm 8.4 |
+| `NextTransfer.Simulator` | Console "fake Next" speaking the protocol against a local folder, with baud throttling and fault injection (`--corrupt`, `--drop`, `--corrupt-write`). Lets the PC side be developed and tested without hardware. | Core |
 | `NextTransfer.Tests` | xUnit unit and integration tests; the integration tests run the simulator over loopback TCP. | all above |
 
 Layering rule: `Protocol` knows nothing of sockets or files; `Core` knows nothing of WPF. Anything the
@@ -70,7 +70,7 @@ in through a delegate or interface.
 |---|---|
 | `main.c` | Start-up, 28 MHz set/restore, link state machine (discover → connect → serve), main loop |
 | `uart.asm` | ESP UART select, prescaler, byte and block read/write with inter-byte gap timeout |
-| `crc.asm` | Table-driven CRC-16/CCITT-FALSE (CRC-32 is a nibble table in `rpc.c`) |
+| `crc.asm` | Table-driven CRC-16/CCITT-FALSE; CRC-32 (IEEE) with a 1 KiB table built per request inside the idle RX frame (0x6400) |
 | `esp.c` | AT command layer: probe, hard reset, `ATE0`, `CIFSR`, UDP discovery, TCP connect, transparent mode |
 | `proto.c` | Frame receive/transmit, NAK on CRC failure |
 | `rpc.c` | One handler per request type, 4 file handles, last-reply cache for idempotent retries |
@@ -203,12 +203,29 @@ Next without the resume capability behaves as before (the job fails). The simula
 (CLI `--hold-tail n,…`, `--lose-tail`) withhold the last bytes of chosen READ replies, as the ESP does at a Next→PC
 stall, and either send them with the next reply or lose them.
 
+**CRC-32 verify (phase 7b).** With `TransferEngine.VerifyCrc` on (app setting, bench `--verify`), each copied file
+is checked after `CLOSE`: both file systems compute the CRC-32 of their stored file (`IChecksumFileSystem`; the
+Next answers `CRC32` by reading the file back from the card), in parallel and inside `WithResumeAsync`. A mismatch
+copies the file once more and adds a warning; a second mismatch fails the job. `TransferJob.FilesVerified` counts
+matches. The simulator's `CorruptWrites` (`--corrupt-write n,…`) flips a byte in chosen written files.
+
+**Drag-out to Explorer (phase 7c).** Explorer only accepts real files and the source cannot learn the drop folder,
+so a drag from the Next pane carries `FileDrop` paths in a fresh folder under `%TEMP%\NXFT\drag\<guid>`
+(`StagingArea.StagedPaths`, using the engine's own `TopLevelName`) plus a `Preferred DropEffect` of Copy. In
+`QueryContinueDrag`, when the button is released over a window of another process and the target accepts the
+drop, `PaneDragDrop` enqueues an ordinary Copy job Next → staging folder and shows `StagingDialog` modally until it
+ends; the drop then goes ahead (`DragAction.Drop`) and Explorer copies from staging, or is cancelled. OLE keeps the
+mouse captured during that loop, so Esc is the reliable cancel. Drops inside the app use the in-process pane format
+and are not staged. Staging folders older than 10 minutes are purged at start-up and exit. PC-pane drags carry
+their real paths.
+
 ### 3.6 Next-side memory
 
 Main RAM is full, so the Next app pages 8 KB banks in with `IDE_BANK` (10 pages: work, save, 4 per pane).
 Slot 3 (0x6000) normally holds the work page with the receive buffer. The tilemap and font sit in page 11
 (BASIC's contents are saved at start-up and restored on exit). The unused ULA screen memory (slot 2, never remapped)
-holds the CRC-16 tables (0x4000), `tx_frame` (0x4200) and the larger UI buffers (0x5310–0x57DF). Stack is about
+holds the CRC-16 tables (0x4000), `tx_frame` (0x4200) and the larger UI buffers (0x5310–0x57DF). While a `CRC32`
+request runs, its 1 KiB table occupies 0x6400–0x67FF inside the (then idle) RX frame buffer. Stack is about
 2.5 KB (0xF54A–0xFF58), so recursion is
 avoided (recursive delete is iterative with one directory handle open).
 
@@ -262,11 +279,14 @@ avoided (recursive delete is iterative with one directory handle open).
 - Main RAM is full: about 2.5 KB of stack, strings given to the tilemap routines must be in main RAM or slot 2,
   and code, data and BSS end at 0xF54A (`__BSS_END_tail` in `next/build/NXFT.map`; the stack grows down from 0xFF58).
 - The Next runs at 28 MHz for the life of the app; `nextreg 0x07` is restored on every exit path.
-- No mouse, no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
+- No mouse (deferred again in phase 7), no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
 
 ### PC side
 
-- Drag-out to Windows Explorer, optional CRC-32 verify and single-file publishing are phase 7.
+- Drag-out to Explorer stages Next items in `%TEMP%` first, so a large drag needs that much free space and the
+  drop waits for the whole copy.
+- The single-file exe unpacks itself to `%TEMP%\.net` at first start (WPF's mixed-mode `DirectWriteForwarder.dll`
+  cannot load from inside the bundle).
 - Files over 4 GB display correctly but cannot be sent to the Next.
 - WPF Fluent theming is an experimental API in .NET 11.
 

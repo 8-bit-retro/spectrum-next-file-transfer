@@ -35,6 +35,7 @@ public sealed partial class MainViewModel : ObservableObject
     public ConnectionViewModel Connection { get; }
     public IReadOnlyList<string> Log => _service.Log;
     public IFileSystem LocalFileSystem => _service.Local;
+    public TransferEngine Engine => _service.Engine;
 
     public FilePaneViewModel ActivePane => Pc.IsActive ? Pc : Next;
     public FilePaneViewModel OtherPane => Pc.IsActive ? Next : Pc;

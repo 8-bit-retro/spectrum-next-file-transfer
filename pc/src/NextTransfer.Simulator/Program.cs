@@ -29,6 +29,7 @@ for (var i = 0; i < args.Length; i++)
         case "--chunk": options.ChunkSize = ushort.Parse(Next()); break;
         case "--hold-tail": options.HoldReadReplyTail = [.. Next().Split(',').Select(int.Parse)]; break;
         case "--lose-tail": options.ReleaseHeldTail = false; break;
+        case "--corrupt-write": options.CorruptWrites = [.. Next().Split(',').Select(int.Parse)]; break;
         default:
             Console.Error.WriteLine($"Unknown argument {args[i]}");
             return 2;

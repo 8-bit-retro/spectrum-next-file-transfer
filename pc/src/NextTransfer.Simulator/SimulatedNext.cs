@@ -66,6 +66,10 @@ public sealed class SimulatorOptions
     /// <summary>True: the held tail goes out when the next data from the PC arrives (the ESP flushes on new traffic);
     /// false: it is lost.</summary>
     public bool ReleaseHeldTail { get; set; } = true;
+
+    /// <summary>Files written (1-based, counted over the simulator's lifetime) whose first byte is flipped when they are
+    /// closed, as an SD write error would; exercises the CRC-32 verify option.</summary>
+    public IReadOnlyList<int> CorruptWrites { get; set; } = [];
 }
 
 /// <summary>
@@ -75,6 +79,7 @@ public sealed class SimulatorOptions
 public sealed class SimulatedNext(string root, SimulatorOptions? options = null) : IAsyncDisposable
 {
     private readonly SimulatorOptions _options = options ?? new SimulatorOptions();
+    private int _filesWritten;
     private readonly Random _random = new((options ?? new SimulatorOptions()).Seed);
     private readonly Dictionary<byte, OpenFile> _handles = [];
     private readonly ConcurrentQueue<PendingUpcall> _upcalls = new();
@@ -197,6 +202,16 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     }
 
     /// <summary>Counts file bytes and arms a drop (the request is executed but its reply never sent).</summary>
+    private static void CorruptFirstByte(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+        var b = stream.ReadByte();
+        if (b < 0)
+            return;
+        stream.Position = 0;
+        stream.WriteByte((byte)(b ^ 0xFF));
+    }
+
     private void CountFileBytes(int n)
     {
         _fileBytes += n;
@@ -483,8 +498,13 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                 {
                     if (mode == CloseMode.Abort)
                         File.Delete(file.Path);
-                    else if (file.Modified is { } m)
-                        File.SetLastWriteTime(file.Path, m);
+                    else
+                    {
+                        if (_options.CorruptWrites.Contains(++_filesWritten))
+                            CorruptFirstByte(file.Path);
+                        if (file.Modified is { } m)
+                            File.SetLastWriteTime(file.Path, m);
+                    }
                 }
                 return [];
             }

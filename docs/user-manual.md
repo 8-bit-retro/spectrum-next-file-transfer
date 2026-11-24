@@ -19,7 +19,8 @@ on its own screen.
 
 ### On the PC
 
-1. Start **NextTransfer.exe**. *(A single-file installer is planned; for now it is run from the build folder.)*
+1. Copy **NextTransfer.exe** to any folder on the PC and start it. It is a single file and needs nothing else
+   installed. The first start takes a few seconds longer while it unpacks itself (into `%TEMP%\.net`).
 2. If Windows Firewall asks whether to allow it, choose **Private networks** and allow. Without this the
    Next cannot find the PC.
 
@@ -61,6 +62,10 @@ The left pane is your PC, the right pane is the Next.
 Good to know:
 
 - You can also **drag files from Windows Explorer** onto either pane.
+- You can **drag files and folders out to Windows Explorer** (or the desktop, or another program) from either
+  pane. Items from the Next are first copied to a temporary folder on the PC, with a small progress window
+  (press **Esc** to cancel), and the drop finishes when they have all arrived. Dragging out of the Next pane
+  always copies; the files stay on the Next.
 - The **transfer queue** at the bottom shows progress, speed and a Cancel button for each job.
 - If a file already exists at the destination you are asked whether to overwrite, skip or keep both.
   Tick *Apply to all* to answer once for the whole job.
@@ -71,6 +76,10 @@ Good to know:
 - File names are adjusted for the Next where needed: characters it cannot store become `_`.
 - The gear button opens **Settings**: connection port, light/dark theme, and whether hidden and system
   files are shown.
+- **Verify each file with CRC-32** (Settings, off by default) checks every copied file against the original: the
+  Next reads its copy back from the card and both sides compare checksums. A file that does not match is copied
+  once more; if it still does not match, the job stops with an error. It adds about 7 seconds per MB read on the
+  Next. The queue shows how many files were verified.
 
 ## 5. Using the Next
 

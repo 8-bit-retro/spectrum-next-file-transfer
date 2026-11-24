@@ -30,6 +30,12 @@ public interface IFileSystem
     string SanitiseName(string name);
 }
 
+/// <summary>A file system that can compute the CRC-32 (IEEE) of a stored file itself (used by the verify option).</summary>
+public interface IChecksumFileSystem : IFileSystem
+{
+    Task<uint> Crc32Async(string path, CancellationToken ct = default);
+}
+
 /// <summary>
 /// A file system reached over a link that can drop (the Next). When <see cref="CanResume"/>, a copy interrupted by a
 /// link loss can reopen its file at an offset on the next connection instead of starting again (phase 6f).

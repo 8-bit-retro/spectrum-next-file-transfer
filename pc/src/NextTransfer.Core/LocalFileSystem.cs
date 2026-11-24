@@ -3,7 +3,7 @@ using NextTransfer.Protocol;
 namespace NextTransfer.Core;
 
 /// <summary>The PC's own file system. Writes go to a ".nxft-part" file that is renamed into place on commit.</summary>
-public sealed class LocalFileSystem : IFileSystem
+public sealed class LocalFileSystem : IChecksumFileSystem
 {
     private const string PartSuffix = ".nxft-part";
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
@@ -108,6 +108,20 @@ public sealed class LocalFileSystem : IFileSystem
         if (size > 0)
             stream.SetLength(size);
         return new Writer(stream, part, path, modified);
+    }, ct);
+
+    public Task<uint> Crc32Async(string path, CancellationToken ct = default) => Guard(() =>
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+        var crc = new Crc32();
+        var buffer = new byte[1 << 16];
+        int n;
+        while ((n = stream.Read(buffer)) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            crc.Append(buffer.AsSpan(0, n));
+        }
+        return crc.Value;
     }, ct);
 
     public string SanitiseName(string name)

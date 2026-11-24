@@ -13,7 +13,8 @@ using NextTransfer.Protocol;
 //                           --set "<maxBaud>:<readDelayMs>:<chunk> [txpace=N,us] [flow=N]" [--set ...]
 //                           [--runs N] [--settle S] [--log FILE] [--port N] [--no-discovery]
 //                           [--upload <local file> <Next path>] [--require-version <text>] [--reswitch] [--trace S]
-//                           [--quick-retry MS[:N]] [--nudge MS] [--no-stepdown]
+//                           [--quick-retry MS[:N]] [--nudge MS] [--no-stepdown] [--verify]
+// --verify turns on the engine's CRC-32 verify option (phase 7); the job time then includes the verify.
 // --nudge sends one non-SOF byte when a reply is awaited and the line has been quiet for MS ms (NextLink.NudgeAfter):
 // the ESP's transparent mode sometimes holds data until the PC sends something. --no-stepdown disables the automatic
 // baud step-down (its retry count misreads that lag as line errors).
@@ -41,6 +42,7 @@ TimeSpan? quickRetry = null;
 var quickRetryAttempts = 3;
 TimeSpan? nudgeAfter = null;
 var stepDown = true;
+var verify = false;
 var links = new List<NextLink>();
 long NudgesSoFar() { lock (links) return links.Sum(l => l.Statistics.Nudges); }
 var upload = false;
@@ -65,6 +67,7 @@ for (var i = 0; i < args.Length; i++)
         case "--trace": traceSeconds = int.Parse(Next(), inv); break;
         case "--nudge": nudgeAfter = TimeSpan.FromMilliseconds(int.Parse(Next(), inv)); break;
         case "--no-stepdown": stepDown = false; break;
+        case "--verify": verify = true; break;
         case "--quick-retry":
             var q = Next().Split(':');
             quickRetry = TimeSpan.FromMilliseconds(int.Parse(q[0], inv));
@@ -118,6 +121,7 @@ var local = new LocalFileSystem();
 await using var engine = new TransferEngine
 {
     ConflictResolver = _ => Task.FromResult(new ConflictResolution(ConflictChoice.Overwrite, true)),
+    VerifyCrc = verify,
 };
 await using var server = new NextServer(port, discovery) { ChunkSize = sets[0].Chunk, MaxBaud = sets[0].MaxBaud, ReadReplyDelay = sets[0].Delay };
 server.Log += (_, line) => Log(line);
@@ -131,7 +135,7 @@ server.ConfigureLink = link =>
         links.Add(link);
 };
 var quickText = (quickRetry is { } qr ? $", quick retry {qr.TotalMilliseconds:F0} ms x {quickRetryAttempts}" : ", quick retry off")
-    + (nudgeAfter is { } na ? $", nudge {na.TotalMilliseconds:F0} ms" : "") + (stepDown ? "" : ", no step-down");
+    + (nudgeAfter is { } na ? $", nudge {na.TotalMilliseconds:F0} ms" : "") + (stepDown ? "" : ", no step-down") + (verify ? ", verify" : "");
 
 // Trace window (--trace): wire and call trace lines are logged only while it is open.
 long traceUntil = 0;   // Stopwatch timestamp; 0 = closed
@@ -356,10 +360,11 @@ if (uploadFrom is not null && uploadTo is not null)
             }
             if ((await fs.StatAsync(temp))?.Size != bytes.Length)
                 throw new IOException($"{temp} has the wrong size after upload.");
+            var crcClock = Stopwatch.StartNew();
             var crc = await fs.Crc32Async(temp);
             if (crc != Crc32.Compute(bytes))
                 throw new IOException($"{temp} has the wrong CRC-32 after upload ({crc:x8}, expected {Crc32.Compute(bytes):x8}).");
-            Log($"Upload CRC-32 OK ({crc:x8}).");
+            Log(string.Create(inv, $"Upload CRC-32 OK ({crc:x8}, {crcClock.Elapsed.TotalSeconds:F1} s on the Next for {bytes.Length} B)."));
             if (await fs.StatAsync(uploadTo) is not null)
                 await fs.DeleteFileAsync(uploadTo);
             await fs.RenameAsync(temp, uploadTo);
@@ -464,8 +469,9 @@ foreach (var set in sets)
             else if (upload)
             {
                 var next = await WaitConnectedAsync(TimeSpan.FromSeconds(120));
+                var crcClock = Stopwatch.StartNew();
                 var crc = await next.FileSystem.Crc32Async(outFile);
-                hash = crc == expectedCrc ? "CRC OK" : $"CRC BAD ({crc:x8})";
+                hash = (crc == expectedCrc ? "CRC OK" : $"CRC BAD ({crc:x8})") + string.Create(inv, $" in {crcClock.Elapsed.TotalSeconds:F1} s");
             }
             else
                 hash = File.Exists(outFile) && Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(outFile))) == expected ? "hash OK" : "hash BAD";
@@ -474,7 +480,7 @@ foreach (var set in sets)
             var onset = job.State == TransferState.Completed ? ""
                 : string.Create(inv, $", stall {connAge + lastProgressAt:F1} s after connect / {switchAge + lastProgressAt:F1} s after switch");
             result = string.Create(inv,
-                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}, resumes {job.Resumes}{(nudgeAfter is null ? "" : $", nudges {nudges}")}{onset}{(job.Error is null ? "" : ", " + job.Error)}");
+                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}, resumes {job.Resumes}{(verify ? $", verified {job.FilesVerified}" : "")}{(nudgeAfter is null ? "" : $", nudges {nudges}")}{onset}{(job.Error is null ? "" : ", " + job.Error)}");
         }
         catch (Exception ex) when (ex is TimeoutException or LinkException or ProtocolException or ObjectDisposedException or IOException)
         {

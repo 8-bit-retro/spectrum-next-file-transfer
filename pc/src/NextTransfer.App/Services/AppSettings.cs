@@ -30,6 +30,9 @@ public sealed class AppSettings
     public int ReadReplyDelay { get; set; }
     public ThemeChoice Theme { get; set; } = ThemeChoice.System;
     public bool ShowHiddenFiles { get; set; }
+
+    /// <summary>Compare CRC-32s of source and copy after each file (the Next reads its side back from the card).</summary>
+    public bool VerifyCrc { get; set; }
     public string PcPath { get; set; } = string.Empty;
 
     public static AppSettings Load()

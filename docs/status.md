@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-24 evening (`NXFT.NEX 0.9.6` on the Next; **phase 6 closed**, stall traced to the ESP's transparent-mode flush, resume is the fix in use; phase 7 next). Branch: `feature/phase6-speed` (from `feature/phase5-next-ui`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-24 late evening (**phase 7 in progress**: `NXFT.NEX 0.9.7` on the Next, verify passed on hardware, drag-out partly checked; resume-limit change awaiting approval). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -12,7 +12,7 @@ Last updated: 2026-11-24 evening (`NXFT.NEX 0.9.6` on the Next; **phase 6 closed
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation (ESP firmware; baud switch is a trigger), hang fixed; 6f: resume after link loss, `NXFT.NEX 0.9.6`, hardware 20/20 verified with resumes (8 KiB chunks deferred) |
-| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
+| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | **Built** (`NXFT.NEX 0.9.7`), PC 89/89; hardware and manual drag checks pending (see Phase 7) |
 
 Phase 6 **closed 2026-11-24**: stall traced to the ESP's transparent-mode flush (see 6f); resume is the fix in use.
 
@@ -608,6 +608,56 @@ ESP normal mode at ≤ 115200 and picks its baud from measured SD write latency.
 reconsider normal mode, starting with a bench test of Next→PC READ replies via `AT+CIPSEND` at 2 Mbaud. Other
 ideas: time SD operations on the Next (CTC3) into PERF; a 2064-space flush before `AT`; wait for `WIFI GOT IP`
 after an ESP reset; step the speed back up after idle.
+
+## Phase 7 — Polish (2026-11-24, `feature/phase7-polish`)
+
+Scope (user decisions 2026-11-24): drag-out to Explorer, CRC-32 verify **off by default**, **self-contained**
+single-file exe. Next mouse deferred again.
+
+- **7a: CRC-32 in assembler (`NXFT.NEX 0.9.7`).** `crc.asm` `crc32_init` builds a 1 KiB byte table (4 planes) at
+  0x6400 inside the idle RX frame, once per `CRC32` request; `crc32_update` is ~125 T/byte (C nibble version was
+  ~75 s per MiB). Checked in z88dk-ticks: `123456789` → `cbf43926`, 4 KiB split buffer matches zlib, n = 0 returns
+  the input. Removing the C version freed code: stack margin **521 → 702 B** (BSS ends 0xFC9A). Uses the alternate
+  register set (saved/restored), as `divulong.asm` already does.
+- **7b: verify option.** `IChecksumFileSystem` (Next: `CRC32` request; PC: `LocalFileSystem.Crc32Async`),
+  `TransferEngine.VerifyCrc`, `TransferJob.FilesVerified`. Mismatch → warning + one recopy; second mismatch fails
+  the job. Settings checkbox, queue summary "n verified", app.log line. Simulator `--corrupt-write n,…`; bench
+  `--verify`, and the bench now times its own CRC checks ("CRC OK in x s").
+- **7c: drag-out.** `StagingArea` (Core) + `PaneDragDrop` `QueryContinueDrag` staging + `StagingDialog`; design in
+  architecture.md §3.5. Engine's drive-root naming factored into `TransferEngine.TopLevelName` (shared with staging).
+  PC-pane drags now carry `FileDrop` too (Explorer may move them; the pane refreshes after a Move).
+- **7d: publish.** `pc/publish.ps1 [-WithNex]` → `pc/publish/NextTransfer.exe` (67.7 MB, git-ignored), profile
+  `Properties/PublishProfiles/win-x64.pubxml`. With native-library self-extract only, the exe died at start-up:
+  `BadImageFormatException` on WPF's mixed-mode `DirectWriteForwarder.dll`; `IncludeAllContentForSelfExtract`
+  fixed it. Smoke test: copied to a folder outside the repo, started, listened on TCP 2350, logged to app.log.
+- Tests: PC **89/89** (6 verify, 3 staging new).
+
+**Hardware (2026-11-24, issue 5, 2 Mbaud, chunk 4096, 1 MiB, bench `--verify --trace 8`):**
+- First attempt reported `verified 0`: the bench's `TracingFileSystem` did not expose `IChecksumFileSystem`, and the
+  engine skipped verify silently. Fixed (wrapper forwards `Crc32Async`); the engine now warns "Not verified: one
+  side cannot compute a CRC-32" instead of skipping in silence.
+- **Next CRC-32: 7.1–7.2 s per MiB** (incl. SD read-back), every run, vs ~75 s with the C version.
+- Down (`B.log`): 5/5 hash OK, 5/5 verified; clean runs 36.3–38.1 KB/s incl. verify; runs 1 and 4 hit the ESP stall
+  (4 resumes each, 7.3–7.4 KB/s).
+- Up (`C.log`): 5/5 completed, verified by the engine and by the bench's CRC, **0 resumes**; 26.6–31.5 KB/s incl.
+  the 7.2 s verify (32.6–38.5 s per job).
+
+**Manual drag-out checks (2026-11-24, WPF Debug build, steps in the session):**
+- Step 5 **pass**: `D:/NXFT/rand1m.bin` dragged to an Explorer folder; staging survived 2 link losses (ESP stall,
+  Next showed `uart 16`), the drop completed, SHA-256 `fd3567e8…` matches. Explorer copied (not moved) from staging.
+- Step 6 **failed on the resume limit, not on drag code**: the folder `D:/NXFT` → Explorer. The link held only ~20 s
+  after each reconnect; 3.5 MB arrived in 368 s, then the 11th loss failed the job ("Link is down",
+  `MaxResumes` = 10 per job). The PC showed "Could not copy from the Next: Link is down" and the progress window
+  closed by itself; the drop was cancelled.
+- Steps 7–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
+  Explorer drag).
+
+**Proposed, not approved yet:** count only consecutive resumes *without progress* against `MaxResumes` (reset the
+counter when bytes were confirmed since the last resume); keep `Resumes` and the warnings. Affects all jobs (app
+and bench). Test: simulator drops the link > 10 times in one job; it should complete.
+
+**Pending:** the resume-limit decision; drag steps 6 (retry) to 10; one transfer from the published exe. All phase 7
+work so far is committed on `feature/phase7-polish`.
 
 ## Environment notes
 

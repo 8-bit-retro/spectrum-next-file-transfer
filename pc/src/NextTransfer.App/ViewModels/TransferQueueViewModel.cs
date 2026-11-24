@@ -154,6 +154,8 @@ public sealed partial class JobViewModel(TransferJob job) : ObservableObject
             text += $", {Format.Size(job.BytesDone)}";
         if (job.FilesSkipped > 0)
             text += $", {job.FilesSkipped} skipped";
+        if (job.FilesVerified > 0)
+            text += $", {job.FilesVerified} verified";
         return text;
     }
 

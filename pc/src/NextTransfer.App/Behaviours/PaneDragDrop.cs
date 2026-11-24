@@ -1,3 +1,5 @@
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -11,6 +13,8 @@ namespace NextTransfer.App.Behaviours;
 /// <summary>
 /// Drag and drop for a file pane: between panes, within a pane (onto a folder row) and from Windows Explorer.
 /// Default effect is Move on the same drive of the same machine, otherwise Copy; Ctrl forces Copy, Shift forces Move.
+/// Dragging out of the app (phase 7c): PC items carry their own paths; Next items carry paths in a staging folder, and
+/// are copied there when the button is released over another application, before the drop goes ahead.
 /// </summary>
 public sealed class PaneDragDrop
 {
@@ -18,11 +22,24 @@ public sealed class PaneDragDrop
 
     private sealed record Payload(IFileSystem FileSystem, string[] Paths);
 
+    /// <summary>A Next drag that may leave the app: where its items will be staged, and whether they were.</summary>
+    private sealed class DragOut(IFileSystem source, string[] paths, string folder)
+    {
+        public IFileSystem Source => source;
+        public string[] Paths => paths;
+        public string Folder => folder;
+        public bool Staged { get; set; }
+    }
+
+    private static readonly StagingArea Staging = new(StagingArea.DefaultRoot);
+
     private readonly ListView _list;
     private readonly Func<FilePaneViewModel?> _pane;
     private readonly Func<MainViewModel?> _main;
     private Point? _dragStart;
     private ListViewItem? _deferredClick;
+    private DragOut? _out;
+    private DragDropEffects _lastEffect;
 
     public PaneDragDrop(ListView list, Func<FilePaneViewModel?> pane, Func<MainViewModel?> main)
     {
@@ -36,6 +53,8 @@ public sealed class PaneDragDrop
         list.DragEnter += OnDragOver;
         list.DragOver += OnDragOver;
         list.Drop += OnDrop;
+        list.GiveFeedback += (_, e) => _lastEffect = e.Effects;
+        list.QueryContinueDrag += OnQueryContinueDrag;
     }
 
     private void OnDown(object sender, MouseButtonEventArgs e)
@@ -68,7 +87,89 @@ public sealed class PaneDragDrop
             return;
         var paths = _list.SelectedItems.Cast<FileItemViewModel>().Select(i => i.FullPath).ToArray();
         var data = new DataObject(PaneFormat, new Payload(fs, paths));
-        DragDrop.DoDragDrop(_list, data, DragDropEffects.Copy | DragDropEffects.Move);
+        _out = null;
+        _lastEffect = DragDropEffects.None;
+        if (_main() is { } main && !paths.Any(PathUtil.IsRoot))
+        {
+            if (fs.Side == Side.Next)
+            {
+                var folder = Staging.CreateFolder();
+                _out = new DragOut(fs, paths, folder);
+                data.SetData(DataFormats.FileDrop, StagingArea.StagedPaths(fs, paths, main.LocalFileSystem, folder));
+                // Explorer would default to Move (staging and target usually share a drive); the Next keeps its files either way.
+                data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Copy)));
+            }
+            else
+                data.SetData(DataFormats.FileDrop, paths);
+        }
+        DragDropEffects result;
+        try
+        {
+            result = DragDrop.DoDragDrop(_list, data, DragDropEffects.Copy | DragDropEffects.Move);
+        }
+        finally
+        {
+            if (_out is { Staged: false } unused)
+                TryDelete(unused.Folder);
+            _out = null;
+        }
+        // Explorer may have moved PC items away.
+        if (fs.Side == Side.Pc && result == DragDropEffects.Move && _pane() is { } pane)
+            _ = pane.RefreshAsync();
+    }
+
+    /// <summary>
+    /// On release over another application, copy the dragged Next items into the staging folder first (with a progress
+    /// dialog); the drop then goes ahead and the target copies them from there. Drops inside the app take the pane path.
+    /// </summary>
+    private void OnQueryContinueDrag(object sender, QueryContinueDragEventArgs e)
+    {
+        if (_out is not { } drag || e.EscapePressed || e.KeyStates.HasFlag(DragDropKeyStates.LeftMouseButton))
+            return;
+        if (_lastEffect == DragDropEffects.None || IsOwnWindowUnderCursor() || _main() is not { } main)
+            return;
+        e.Handled = true;
+        var job = main.Engine.Enqueue(JobOperation.Copy, drag.Source, drag.Paths, main.LocalFileSystem, drag.Folder);
+        new StagingDialog(main.Engine, job) { Owner = Window.GetWindow(_list) }.ShowDialog();
+        drag.Staged = job.State == TransferState.Completed;
+        e.Action = drag.Staged ? DragAction.Drop : DragAction.Cancel;
+        if (job.State == TransferState.Failed)
+            MessageBox.Show(Window.GetWindow(_list)!, $"Could not copy from the Next: {job.Error}", "Drag to another application",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private static void TryDelete(string folder)
+    {
+        try { Directory.Delete(folder, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }   // purged at the next start-up
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+    private static bool IsOwnWindowUnderCursor()
+    {
+        if (!GetCursorPos(out var p))
+            return true;   // unknown: behave as an in-app drop (no staging)
+        var hwnd = WindowFromPoint(p);
+        if (hwnd == IntPtr.Zero)
+            return false;
+        GetWindowThreadProcessId(hwnd, out var pid);
+        return pid == (uint)Environment.ProcessId;
     }
 
     private void OnUp(object sender, MouseButtonEventArgs e)

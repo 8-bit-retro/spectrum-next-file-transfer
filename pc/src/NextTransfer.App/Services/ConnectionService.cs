@@ -42,6 +42,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         Engine.JobStarting = OnJobStartingAsync;
         Engine.JobEnded = OnJobEndedAsync;
         Engine.ReconnectAsync = ReconnectAsync;
+        Engine.VerifyCrc = settings.VerifyCrc;
         var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize, MaxBaud = settings.MaxBaud, ReadReplyDelay = (byte)settings.ReadReplyDelay };
         server.Connected += OnConnected;
         server.Disconnected += OnDisconnected;
@@ -60,9 +61,10 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         }
     }
 
-    /// <summary>Chunk size and read reply delay apply at once (read per request); the baud cap from the next negotiation.</summary>
+    /// <summary>Chunk size, read reply delay and verify apply at once (read per request / per file); the baud cap from the next negotiation.</summary>
     public void ApplyLinkSettings()
     {
+        Engine.VerifyCrc = settings.VerifyCrc;
         if (_server is not null)
         {
             _server.ChunkSize = settings.ChunkSize;
@@ -168,6 +170,8 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
         if (job.State != TransferState.Completed && InvolvesNext(job))
             AppendLog(string.Create(CultureInfo.InvariantCulture,
                 $"Job {job.Id} {job.State} after {job.BytesDone} B in {elapsed.TotalSeconds:F1} s: {job.Error ?? "-"}"));
+        if (job.FilesVerified > 0)
+            AppendLog($"Job {job.Id}: {job.FilesVerified} file(s) verified by CRC-32");
         if (_server?.Current is not { } c || !InvolvesNext(job))
             return;
         c.JobRunning = false;

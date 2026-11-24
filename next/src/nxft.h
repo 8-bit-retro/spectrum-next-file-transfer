@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.9.6"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.7"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -95,6 +95,7 @@
 #define U_ASK       0x5790               /* 80 */
 #define U_END       0x57E0
 #define RX_FRAME    0x6000               /* 4 + MAX_PAYLOAD + 2 = 4358 bytes */
+#define CRC32_TAB   0x6400               /* crc.asm: 1 KiB CRC-32 table inside RX_FRAME, only while a request runs */
 #define W_HPATH     0x7110               /* 4 x 256: open handle paths */
 #define W_PATH_A    0x7510
 #define W_PATH_B    0x7610
@@ -135,10 +136,11 @@ extern uint8_t uart_err;                         /* OR of status bits 2/5/6 seen
 uint32_t uart_set_baud(uint32_t baud);       /* main.c: sets the prescaler, returns the rate actually produced */
 uint32_t uart_baud_round(uint32_t baud);     /* the rate uart_set_baud(baud) would produce */
 
-/* ---- crc.asm / crc32 in rpc.c ---- */
+/* ---- crc.asm ---- */
 void crc16_init(void);                        /* builds the table at 0x4000-0x41FF; call before crc16 */
 uint16_t crc16(uint16_t crc, const void *p, uint16_t n);
-uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n);
+void crc32_init(void);                        /* builds the table at CRC32_TAB; once per request, after parsing */
+uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint16_t n); /* no pre/post inversion */
 
 /* ---- tile.c: 80x32 tilemap text screen ---- */
 #define COLS 80

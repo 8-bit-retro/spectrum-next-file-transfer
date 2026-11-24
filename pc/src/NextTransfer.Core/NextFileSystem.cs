@@ -3,7 +3,7 @@ using NextTransfer.Protocol;
 namespace NextTransfer.Core;
 
 /// <summary>The Next's file system, accessed over a <see cref="NextLink"/>.</summary>
-public sealed class NextFileSystem(NextLink link, string displayName, bool canResume = false) : IResumableFileSystem
+public sealed class NextFileSystem(NextLink link, string displayName, bool canResume = false) : IResumableFileSystem, IChecksumFileSystem
 {
     private static readonly TimeSpan SlowOperation = TimeSpan.FromSeconds(10);
     private const string IllegalFatChars = "\\/:*?\"<>|";

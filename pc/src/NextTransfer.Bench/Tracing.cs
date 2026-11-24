@@ -39,7 +39,7 @@ internal static class InFlight
         .Select(c => $"  in flight {Stopwatch.GetElapsedTime(c.Started).TotalSeconds,6:F1} s: {c.What}");
 }
 
-internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IResumableFileSystem
+internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IResumableFileSystem, IChecksumFileSystem
 {
     public IFileSystem Inner => inner;
     public bool CanResume => inner is IResumableFileSystem { CanResume: true };
@@ -65,6 +65,11 @@ internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IResuma
         InFlight.Track($"{tag} RmDir {path}", () => inner.DeleteDirectoryAsync(path, ct));
     public Task RenameAsync(string from, string to, CancellationToken ct = default) =>
         InFlight.Track($"{tag} Rename {from}", () => inner.RenameAsync(from, to, ct));
+
+    public Task<uint> Crc32Async(string path, CancellationToken ct = default) =>
+        InFlight.Track($"{tag} Crc32 {path}", () => inner is IChecksumFileSystem c
+            ? c.Crc32Async(path, ct)
+            : throw new NotSupportedException($"{inner.DisplayName} cannot compute a CRC-32."));
 
     public async Task<IFileReader> OpenReadAsync(string path, CancellationToken ct = default) =>
         new Reader(await InFlight.Track($"{tag} OpenRead {path}", () => inner.OpenReadAsync(path, ct)), $"{tag} {path}");
