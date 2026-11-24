@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.9.4"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.5"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -260,6 +260,8 @@ extern char cfg_drives[17];                   /* "drives=" letters, empty = prob
 extern uint32_t cfg_baud;                     /* "baud=": last confirmed link rate, 0 = none */
 extern uint16_t cfg_pace_n, cfg_pace_us;       /* "txpace=<bytes>,<us>": paced TX, 0 = off */
 extern uint8_t cfg_flow;                       /* "flow=0..3": ESP flow control above 115200, 0 = off */
+extern uint8_t cfg_sleep;                      /* "sleep=0..2": AT+SLEEP before each connect, CFG_UNSET = leave */
+#define CFG_UNSET 0xFF
 void cfg_apply(void);                          /* pacing into the UART driver; shows "Options: ..." */
 void cfg_read(void);
 uint8_t cfg_load(uint8_t *ip, uint16_t *port);

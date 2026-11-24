@@ -142,7 +142,10 @@ board-dependent: `txpace=<bytes>,<us>` makes `uart_write` wait for the TX FIFO t
 each block and then pause, so the ESP sees gaps on the wire; `flow=<1..3>` sets port 0x163B bit 5 on the Next and
 the flow-control flag of `AT+UART_CUR` on the ESP, but only above 115200, so start-up and recovery never depend on
 it. With flow control on, a TX wait that never ends gives up after `uart_gap` frames (`uart_tx_stuck`) instead of
-hanging. `esp_init` resets the UART (0x163B bit 7) before talking to the ESP.
+hanging. `esp_init` resets the UART (0x163B bit 7) before talking to the ESP. 0.9.5 adds `sleep=<0..2>`:
+`apply_sleep` sends `AT+SLEEP=n` in command mode on every `esp_connect` and successful `esp_set_baud`, so a changed
+value takes effect at the next connect or baud switch; `esp_init` shows the ESP's current mode (`AT+SLEEP?`).
+`cfg_save` writes all three options back, so storing a new link speed no longer drops them.
 
 ### 3.3.1 Changing baud
 

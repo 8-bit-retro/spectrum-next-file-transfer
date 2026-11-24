@@ -195,6 +195,17 @@ static uint32_t set_rate(uint32_t baud)
     return uart_set_baud(baud);
 }
 
+/* NXFT.CFG sleep=: Wi-Fi sleep mode. Sent in command mode on every connect and baud switch, so a changed
+   option takes effect at the next of either. */
+static void apply_sleep(void)
+{
+    char cmd[] = "AT+SLEEP=0";
+    if (cfg_sleep == CFG_UNSET)
+        return;
+    cmd[9] = (char)('0' + cfg_sleep);
+    esp_cmd(cmd, FPS);
+}
+
 static uint8_t enter_transparent(void)
 {
     return esp_cmd_ex("AT+CIPSEND", 2 * FPS, 1) == R_PROMPT;
@@ -225,6 +236,7 @@ uint8_t esp_set_baud(uint32_t want)
         esp_baud = set_rate(want);
         if (probe()) {
             link_baud = want;
+            apply_sleep();
             return enter_transparent();
         }
     }
@@ -277,6 +289,12 @@ uint8_t esp_init(void)
     capture("", esp_version, sizeof esp_version - 1, "AT+GMR");
     esp_cmd("AT+GMR", FPS);
     cap_dst = 0;
+
+    capture("+SLEEP:", cifsr, sizeof cifsr - 1, 0);     /* show the ESP's Wi-Fi sleep mode (diagnostic) */
+    esp_cmd("AT+SLEEP?", FPS);
+    cap_dst = 0;
+    if (*cifsr)
+        scr_event(cifsr);
 
     memset(esp_ip, 0, 4);
     capture("+CIFSR:STAIP", cifsr, sizeof cifsr - 1, 0);
@@ -338,6 +356,7 @@ uint8_t esp_connect(const uint8_t *ip, uint16_t port)
     p = str_cpy(p, "\",");
     fmt_u32(p, port);
 
+    apply_sleep();
     esp_cmd("AT+CIPMUX=0", FPS);
     if (esp_cmd(cmd, 10 * FPS) != R_OK)
         return 0;

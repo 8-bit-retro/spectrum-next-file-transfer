@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using NextTransfer.Bench;
 using NextTransfer.Core;
 using NextTransfer.Protocol;
 
@@ -87,7 +88,7 @@ server.Connected += (_, c) =>
     new UpcallDispatcher(local, engine, c).Attach();
     engine.StatusSink = async (_, s) =>
     {
-        try { await c.SendStatusAsync(s); }
+        try { await InFlight.Track($"Status {s.State}", () => c.SendStatusAsync(s)); }
         catch (Exception ex) when (ex is LinkException or ObjectDisposedException or IOException) { }
     };
     connectedSignal.Release();
@@ -101,7 +102,7 @@ engine.JobStarting = async job =>
         return;
     c.JobRunning = true;
     c.Link.Profile.Reset();
-    await c.GetStatsAsync(reset: true);
+    await InFlight.Track("Stats reset", () => c.GetStatsAsync(reset: true));
 };
 engine.JobEnded = async job =>
 {
@@ -110,7 +111,7 @@ engine.JobEnded = async job =>
     c.JobRunning = false;
     if (c.Link.IsFaulted || job.State != TransferState.Completed)
         return;
-    var stats = await c.GetStatsAsync(reset: false);
+    var stats = await InFlight.Track("Stats", () => c.GetStatsAsync(reset: false));
     foreach (var line in PerfReport.Format($"job {job.Id}", job.BytesDone, Stopwatch.GetElapsedTime(jobStart),
                  c.Link.Baud, c.Link.ChunkSize, c.Link.Profile.Snapshot(), stats))
         Log(line);
@@ -137,7 +138,9 @@ async Task<NextConnection> WaitConnectedAsync(TimeSpan timeout)
 string? cfgPath = null, cfgOriginal = null;
 var appliedOptions = "";
 
-static string? FlowOf(string options) => options.Split(' ').FirstOrDefault(o => o.StartsWith("flow=", StringComparison.Ordinal));
+// Options the Next only applies in ESP command mode (flow=, sleep=): changing them needs a baud re-switch.
+static string FlowOf(string options) => string.Join(' ', options.Split(' ')
+    .Where(o => o.StartsWith("flow=", StringComparison.Ordinal) || o.StartsWith("sleep=", StringComparison.Ordinal)));
 
 async Task<string> ReadNextTextAsync(NextFileSystem fs, string path)
 {
@@ -164,10 +167,13 @@ async Task WriteOptionsAsync(NextConnection c, string options)
         : await fs.StatAsync("C:/SYS/NXFT.CFG") is not null ? "C:/SYS/NXFT.CFG"
         : throw new IOException("No NXFT.CFG found on the Next.");
     var text = await ReadNextTextAsync(fs, cfgPath);
-    cfgOriginal ??= text;
-    var lines = text.Split('\n').Select(l => l.TrimEnd('\r'))
-        .Where(l => l.Length > 0 && !l.StartsWith("txpace=", StringComparison.Ordinal) && !l.StartsWith("flow=", StringComparison.Ordinal))
-        .Concat(options.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
+    var kept = text.Split('\n').Select(l => l.TrimEnd('\r'))
+        .Where(l => l.Length > 0 && !l.StartsWith("txpace=", StringComparison.Ordinal) && !l.StartsWith("flow=", StringComparison.Ordinal)
+            && !l.StartsWith("sleep=", StringComparison.Ordinal))
+        .ToList();
+    // Restore without experiment options: a killed bench run leaves its last set's options behind.
+    cfgOriginal ??= string.Join("\r\n", kept) + "\r\n";
+    var lines = kept.Concat(options.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
     await WriteNextTextAsync(fs, cfgPath, string.Join("\r\n", lines) + "\r\n");
     Log($"{cfgPath} <- {string.Join(" | ", lines)}");
 }
@@ -181,7 +187,7 @@ async Task ApplyAsync(NextConnection c, (int MaxBaud, byte Delay, int Chunk, str
         appliedOptions = set.Options;
         if (flowChanged && c.Link.Baud > ProtocolConstants.BaudLadder[0])
         {
-            Log("Flow control changed: re-switching the link speed.");
+            Log("Flow/sleep option changed: re-switching the link speed.");
             await c.NegotiateBaudAsync(ProtocolConstants.BaudLadder[0], Log);
         }
     }
@@ -201,12 +207,39 @@ if (uploadFrom is not null && uploadTo is not null)
 {
     var required = requireVersion;
     requireVersion = null;                        // the upload goes to whatever is running now
-    var c = await WaitConnectedAsync(TimeSpan.FromMinutes(5));
     var bytes = File.ReadAllBytes(uploadFrom);
-    await using (var w = await c.FileSystem.OpenWriteAsync(uploadTo, bytes.Length, null))
+    // Write beside the target and swap it in only once complete: an aborted write deletes the file it was writing,
+    // and the link is fragile right after a baud switch.
+    var temp = uploadTo[..(uploadTo.LastIndexOf('/') + 1)] + "NXFTUPLD.TMP";
+    for (var attempt = 1; ; attempt++)
     {
-        await w.WriteAsync(bytes);
-        await w.CommitAsync();
+        try
+        {
+            var c = await WaitConnectedAsync(TimeSpan.FromMinutes(5));
+            if (settle > 0)
+            {
+                Log($"Upload attempt {attempt}: settling {settle} s…");
+                await Task.Delay(TimeSpan.FromSeconds(settle));
+                c = await WaitConnectedAsync(TimeSpan.FromMinutes(5));
+            }
+            var fs = c.FileSystem;
+            await using (var w = await fs.OpenWriteAsync(temp, bytes.Length, null))
+            {
+                await w.WriteAsync(bytes);
+                await w.CommitAsync();
+            }
+            if ((await fs.StatAsync(temp))?.Size != bytes.Length)
+                throw new IOException($"{temp} has the wrong size after upload.");
+            if (await fs.StatAsync(uploadTo) is not null)
+                await fs.DeleteFileAsync(uploadTo);
+            await fs.RenameAsync(temp, uploadTo);
+            break;
+        }
+        catch (Exception ex) when (attempt < 5 && ex is TimeoutException or LinkException or ProtocolException or ObjectDisposedException or IOException)
+        {
+            Log($"Upload attempt {attempt} failed: {ex.Message}");
+            await Task.Delay(2000);
+        }
     }
     requireVersion = required;
     Log($"Uploaded {uploadFrom} -> {uploadTo} ({bytes.Length} B). Waiting for {requireVersion ?? "any version"}…");
@@ -233,9 +266,50 @@ foreach (var set in sets)
                 File.Delete(outFile);
             Log($"=== {name} run {run}: baud {c.Link.Baud}, chunk {c.Link.ChunkSize}, delay {c.Link.ReadReplyDelay}");
             var sw = Stopwatch.StartNew();
-            var job = engine.Enqueue(JobOperation.Copy, c.FileSystem, [src], local, dst);
+            var job = engine.Enqueue(JobOperation.Copy, new TracingFileSystem(c.FileSystem, "next"), [src], new TracingFileSystem(local, "pc"), dst);
+            // Watchdog: a job once hung after a link loss (2026-11-24); cancel it after 30 s without progress.
+            long lastBytes = -1;
+            var lastProgress = Stopwatch.StartNew();
+            var cancelled = false;
             while (job.State is TransferState.Queued or TransferState.Planning or TransferState.Running)
+            {
                 await Task.Delay(100);
+                if (job.BytesDone != lastBytes)
+                {
+                    lastBytes = job.BytesDone;
+                    lastProgress.Restart();
+                }
+                else if (lastProgress.Elapsed > TimeSpan.FromSeconds(cancelled ? 60 : 30))
+                {
+                    if (cancelled)
+                    {
+                        // The engine is wedged (later jobs would only queue behind it): dump the stacks and stop.
+                        foreach (var line in InFlight.Report())
+                            Log(line);
+                        Log($"Job hung at {job.BytesDone} B and did not cancel; writing a dump (analyse with dotnet-dump analyze: dumpasync) and exiting.");
+                        try
+                        {
+                            var psi = new ProcessStartInfo("dotnet-dump", $"collect -p {Environment.ProcessId} -o \"{Path.Combine(dst, $"hang-{DateTime.Now:HHmmss}.dmp")}\"")
+                            { RedirectStandardOutput = true, RedirectStandardError = true };
+                            using var dump = Process.Start(psi)!;
+                            var text = await dump.StandardOutput.ReadToEndAsync() + await dump.StandardError.ReadToEndAsync();
+                            await dump.WaitForExitAsync();
+                            Log(text.Trim());
+                        }
+                        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+                        {
+                            Log($"dotnet-dump failed: {ex.Message}");
+                        }
+                        Environment.Exit(3);
+                    }
+                    Log($"Watchdog: no progress for 30 s at {job.BytesDone} B ({job.State}); cancelling the job.");
+                    foreach (var line in InFlight.Report())
+                        Log(line);
+                    job.Cancel();
+                    cancelled = true;
+                    lastProgress.Restart();
+                }
+            }
             var secs = sw.Elapsed.TotalSeconds;
             var hash = job.State == TransferState.Completed && File.Exists(outFile)
                 ? (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(outFile))) == expected ? "hash OK" : "hash BAD")

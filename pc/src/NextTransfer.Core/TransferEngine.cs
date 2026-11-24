@@ -143,6 +143,13 @@ public sealed class TransferEngine : IAsyncDisposable
                 job.State = TransferState.Failed;
                 job.Error = ex.Message;
             }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Anything else (e.g. ObjectDisposedException from a link torn down mid-request) used to escape and
+                // end this worker silently: the job stayed Running for ever and every later job stayed Queued.
+                job.State = TransferState.Failed;
+                job.Error = $"{ex.GetType().Name}: {ex.Message}";
+            }
             job.CurrentItem = string.Empty;
             JobChanged?.Invoke(this, job);
             await InvokeHookAsync(JobEnded, job);
@@ -176,7 +183,7 @@ public sealed class TransferEngine : IAsyncDisposable
             _ => JobStatusState.Failed,
         };
         try { await sink(job, MakeNotice(job, state)); }
-        catch (Exception ex) when (ex is LinkException or ProtocolException or IOException or ObjectDisposedException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }   // best effort; must not end the worker
     }
 
     private sealed record PlanItem(string SourcePath, string RelativePath, DirEntry Entry);

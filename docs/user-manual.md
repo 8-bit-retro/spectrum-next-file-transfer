@@ -140,10 +140,12 @@ drives=CD           only offer these drive letters
 baud=921600         last link speed the PC confirmed (written by NXFT)
 txpace=64,300       experimental (0.9.4): send in 64-byte blocks, 300 microsecond gap after each
 flow=1              experimental (0.9.4): hardware flow control above 115200 (1 = RTS, 3 = RTS+CTS)
+sleep=0             experimental (0.9.5): ESP Wi-Fi sleep mode (0 off, 1 light, 2 modem = ESP default)
 ```
 
-`txpace` and `flow` are test settings for the Next→PC stall on some boards; leave them out unless asked to
-try them. NXFT re-reads the file as soon as the PC copies a new `NXFT.CFG` over it, and shows the active
+`txpace`, `flow` and `sleep` are test settings for the Next→PC stall on some boards; none of them cured it on
+an issue 5 board, so leave them out unless asked to try them. `sleep` takes effect at the next connection or
+link speed change. At start-up NXFT shows the ESP's own sleep mode (e.g. `+SLEEP:2`). NXFT re-reads the file as soon as the PC copies a new `NXFT.CFG` over it, and shows the active
 options as "Options: ..." on the message row. If `flow=` makes the link hang, delete that line.
 
 If the Next freezes when NXFT starts, set `drives=CD` (or whichever letters you really use) so that it

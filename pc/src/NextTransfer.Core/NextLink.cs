@@ -104,7 +104,7 @@ public sealed class NextLink : IAsyncDisposable
 
     public async Task<Frame> RequestAsync(MessageType type, ReadOnlyMemory<byte> payload, CancellationToken ct = default, TimeSpan? extraTimeout = null)
     {
-        await _gate.WaitAsync(ct);
+        await EnterAsync(ct);
         try
         {
             await StepDownIfNeededAsync(ct);
@@ -113,14 +113,14 @@ public sealed class NextLink : IAsyncDisposable
         finally
         {
             Touch();
-            _gate.Release();
+            Leave();
         }
     }
 
     /// <summary>Sends PING; if the Next answers with an upcall, dispatches it and replies. Returns true if an upcall ran.</summary>
     public async Task<bool> PollAsync(CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct);
+        await EnterAsync(ct);
         try
         {
             var reply = await ExchangeAsync(MessageType.Ping, ReadOnlyMemory<byte>.Empty, TimeSpan.Zero, ct);
@@ -151,7 +151,7 @@ public sealed class NextLink : IAsyncDisposable
         finally
         {
             Touch();
-            _gate.Release();
+            Leave();
         }
     }
 
@@ -272,7 +272,7 @@ public sealed class NextLink : IAsyncDisposable
     /// </summary>
     public async Task<BaudResult> ChangeBaudAsync(int baud, CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct);
+        await EnterAsync(ct);
         try
         {
             return await ChangeBaudCoreAsync(baud, ct);
@@ -280,7 +280,7 @@ public sealed class NextLink : IAsyncDisposable
         finally
         {
             Touch();
-            _gate.Release();
+            Leave();
         }
     }
 
@@ -389,6 +389,19 @@ public sealed class NextLink : IAsyncDisposable
         {
             throw Fault(new LinkException("Connection to the Next was lost.", ex));
         }
+    }
+
+    /// <summary>Takes the link exclusively; a link already disposed (torn down by a reconnect) reads as "Link is down".</summary>
+    private async Task EnterAsync(CancellationToken ct)
+    {
+        try { await _gate.WaitAsync(ct); }
+        catch (ObjectDisposedException ex) { throw new LinkException("Link is down.", ex); }
+    }
+
+    private void Leave()
+    {
+        try { _gate.Release(); }
+        catch (ObjectDisposedException) { }   // disposed while the request ran; the request's own error stands
     }
 
     private TimeSpan WireTime(int bytes) => TimeSpan.FromSeconds(bytes * 10.0 / Math.Max(Baud, 1200));

@@ -373,15 +373,67 @@ will repeat on **issue 4** and **issue 2**. Record the board issue with every ha
   2/5/6 in `uart_err`; link-lost shows `err N` and `stuck`; `esp_init` resets the UART via 0x163B.
 - Verified only by build + bench dry run against the simulator (the simulator does not run Next code).
 
+**Bench matrix on 0.9.4 (2026-11-24, issue 5, 2 Mbaud, chunk 4096, 1 MiB Next→PC, 6 runs per row):**
+
+| Setting | settle | Passed | KB/s when passing | Stall points (bytes done) | Next tx per READ |
+|---|---|---|---|---|---|
+| baseline | 20 s | 4/6 | 51.7–52.9 | 413696, 65536 | 17.5 ms |
+| `txpace=64,300` | 20 s | 5/6 | 38.3–38.8 | 212992 | 32.9 ms |
+| `txpace=256,500` | 20 s | 2/5 + 1 hang | 44.9 / 47.0 | 471040, 413696, 225280 | 24.2 ms |
+| `flow=1` | 20 s | 2/6 | 52.2 / 53.0 | 413696 ×2, 806912, 487424 | 17.5 ms |
+| `flow=3` | 20 s | 2/6 | 51.7 / 47.2 | 192512, 458752, 208896, 110592 | 17.4 ms |
+| baseline | 40 s | **5/6** | 49.7–52.0 | 458752 | — |
+| baseline | 5 s | **2/6** | 52.2 / 52.4 | 24576, 20480, 352256, 733184 | — |
+
+- Options are verified from PERF without the user watching: the Next's tx time per READ rose by ≈ 15 / 7 ms with
+  `txpace` (predicted 19 / 8). Flow is re-applied by a baud re-switch (logged). No one needs to watch the screen.
+- **Pacing and flow control do not fix the stall.** Pacing costs 10–25 % throughput; flow control is ignored on issue 5.
+  The "ESP UART RX FIFO overflow" hypothesis is unlikely (64-byte paced bursts still stall).
+- **The stall is tied to time since the link was set up (TCP connect + baud switch), not to data or rate.** Four
+  stalls at exactly 413696 B = 20 s settle + 7.7 s of copying, i.e. ≈ 27.7 s after "Link speed". By settle: 5 s →
+  stalls at ≈ 5–19 s after the switch, 2/6 pass; 20 s → 4/6; 40 s → 5/6 (one stall 171 s in). So the ESP is fragile
+  for roughly the first 30 s after a (re)connect, then there is a lower background rate (≈ 1 per 5 MB).
+- ICMP ping to the ESP every 200 ms throughout (settle 40 + settle 5): **no loss or latency spike at any stall onset**;
+  the 20 lost pings are all after a stall, while the Next hard-resets the ESP. 120–300 ms spikes appear at random
+  (typical of Wi-Fi modem sleep), uncorrelated with stalls. So Wi-Fi/TCP stays up; only the UART passthrough freezes.
+- Not a data pattern: no `+++` in `rand1m.bin`; only one `++` near a stall.
+- **PC bug (open):** once (`txpace=256,500` run 6) a copy job never ended after a link loss ("No reply … Ping after
+  8 attempts"), though the Next reconnected; earlier losses failed the job at once. The WPF app shares the engine.
+  The bench now has a 30 s no-progress watchdog that cancels the job. Root cause not found.
+- Bench fixes: `--upload` writes `NXFTUPLD.TMP`, checks size, deletes the target and renames (first attempt lost
+  the link mid-upload and the Next's abort deleted `D:/NXFT/NXFT.NEX`; recovered by running the old 0.8 copy), with
+  settle and 5 retries. Config restore strips `txpace=`/`flow=` (a killed run had left them in NXFT.CFG).
+
+**NXFT 0.9.5 (2026-11-24, deployed to `D:/NXFT/NXFT.NEX`; `__code_l_xcc_size` 0, BSS end 0xFC57 → ≈ 770 B stack —
+trim before release):**
+- NXFT.CFG `sleep=0|1|2` → `AT+SLEEP=n`, sent in command mode on every connect *and* every baud switch (the bench
+  re-switches baud when `sleep=` or `flow=` changes). Shown in "Options:". At start-up NXFT shows the ESP's own
+  mode: **`+SLEEP:2` (modem sleep) is the ESP default** on the issue 5 board.
+- Fix: `cfg_save` (e.g. storing a new link speed) used to drop `txpace=`/`flow=`; it now writes them and `sleep=`.
+- **`sleep=0` does not fix the stall:** settle 5, 2/5 passed (stalls at 52 KB, 32 KB, 716 KB), the same as the
+  default (0.9.5 default, settle 5: 2/6; stalls twice at exactly 454656 B). Nothing tried on the Next side (pacing,
+  flow, sleep) changes it; the suspect is the ESP AT 1.2.0.0 passthrough itself.
+
+**Hung-job bug — found and fixed (2026-11-24):** `TransferEngine.WorkerAsync` caught only Protocol/Link/IO/
+UnauthorizedAccess exceptions. Anything else thrown on a link loss escaped and ended the worker task silently: the
+job stayed `Running` for ever (cancel had nothing to cancel) and every later job stayed `Queued`. It also affects the
+WPF app. Now any exception fails the job (`Type: message`) and the worker carries on; the final STATUS send swallows
+everything. Regression test `EngineTests.UnexpectedExceptionFailsTheJobAndTheWorkerCarriesOn` (hangs without the
+fix). PC 67/67. Located with bench tracing (`NextTransfer.Bench/Tracing.cs`: in-flight call table printed by the
+watchdog — it was empty, so the job was in no I/O call); `dotnet-dump`'s `dumpasync` cannot show .NET 11
+runtime-async chains, so dumps were no help. The bench watchdog now dumps and exits if a job still will not end.
+
+**Hang fix confirmed on hardware (0.9.5, `sleep=2`, settle 5, 12 runs):** 6/12 passed (50.5–52.7 KB/s), 6 stalls
+(300 KB, 880 KB ×2, 84 KB, 344 KB, 28 KB), **no hang, watchdog never fired**. Run 12 showed the escaping type:
+`ObjectDisposedException` on `SemaphoreSlim` — a request waiting on `NextLink._gate` while a reconnect disposed the
+old link. `NextLink` now takes/releases the gate through `EnterAsync`/`Leave`, which turn a disposed gate into
+`LinkException("Link is down.")` (and ignore a disposed Release). PC 67/67; app and bench build.
+
 **Next steps:**
-1. Deploy 0.9.4 with the bench (`--upload … --require-version 0.9.4`; user then BREAK → Y and reruns NXFT; check the
-   title says 0.9.4 and "Options: none" appears).
-2. Matrix, 2 Mbaud, chunk 4096, settle 20, 6 runs each: baseline; `txpace=64,300`; `txpace=256,500`; `flow=1`;
-   `flow=3`. Ask the user to confirm an "Options:" line per set and report any link-lost text. Then the best option
-   with no settle (post-switch case).
-3. Whatever the result: PC resume after link loss (reopen and continue from the last confirmed offset), and possibly
-   a pause after each baud switch before the first data request.
-4. Repeat on issue 4 and issue 2.
+1. PC resume after link loss: reopen and continue from the last confirmed offset (Next→PC and PC→Next), so a stall
+   costs ~20 s instead of the copy. Consider holding off bulk data for a few seconds after a (re)connect.
+2. Optional: separate the triggers (new TCP connection vs baud switch on an established connection).
+3. Repeat on issue 4 and issue 2.
 
 **Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
 and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better

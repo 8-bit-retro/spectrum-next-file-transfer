@@ -22,6 +22,7 @@ static char cfg_baud_text[9];
 uint32_t cfg_baud;
 uint16_t cfg_pace_n, cfg_pace_us;
 uint8_t cfg_flow;
+uint8_t cfg_sleep = CFG_UNSET;
 
 uint8_t parse_ip(const char *s, uint8_t *ip)
 {
@@ -69,6 +70,7 @@ void cfg_read(void)
     cfg_baud = 0;
     cfg_pace_n = cfg_pace_us = 0;
     cfg_flow = 0;
+    cfg_sleep = CFG_UNSET;
     for (i = 0, h = 0xFF; i < 2 && h == 0xFF; ++i)
         h = esx_f_open(cfg_paths[i], ESX_MODE_R | ESX_MODE_OPEN_EXIST);
     if (h == 0xFF)
@@ -101,6 +103,8 @@ void cfg_read(void)
                 cfg_pace_us = 2000;
         } else if (strncmp(line, "flow=", 5) == 0 && line[5] >= '0' && line[5] <= '3')
             cfg_flow = (uint8_t)(line[5] - '0');
+        else if (strncmp(line, "sleep=", 6) == 0 && line[6] >= '0' && line[6] <= '2')
+            cfg_sleep = (uint8_t)(line[6] - '0');
     }
     for (line = cfg_baud_text; *line >= '0' && *line <= '9'; ++line)
         cfg_baud = cfg_baud * 10 + (uint32_t)(*line - '0');
@@ -136,7 +140,12 @@ void cfg_apply(void)
         p = str_cpy(p, " flow ");
         p = fmt_u32(p, cfg_flow);
     }
-    if (!cfg_pace_n && !cfg_flow)
+    if (cfg_sleep != CFG_UNSET) {
+        p = str_cpy(p, " sleep ");
+        *p++ = (char)('0' + cfg_sleep);
+        *p = 0;
+    }
+    if (!cfg_pace_n && !cfg_flow && cfg_sleep == CFG_UNSET)
         str_cpy(p, " none");
     scr_event(msg);
 }
@@ -160,6 +169,24 @@ void cfg_save(const uint8_t *ip, uint16_t port)
     if (cfg_baud) {
         p = str_cpy(p, "baud=");
         p = fmt_u32(p, cfg_baud);
+        p = str_cpy(p, "\r\n");
+    }
+    /* Keep the experiment options: before 0.9.5 every save dropped them. */
+    if (cfg_pace_n) {
+        p = str_cpy(p, "txpace=");
+        p = fmt_u32(p, cfg_pace_n);
+        *p++ = ',';
+        p = fmt_u32(p, cfg_pace_us);
+        p = str_cpy(p, "\r\n");
+    }
+    if (cfg_flow) {
+        p = str_cpy(p, "flow=");
+        *p++ = (char)('0' + cfg_flow);
+        p = str_cpy(p, "\r\n");
+    }
+    if (cfg_sleep != CFG_UNSET) {
+        p = str_cpy(p, "sleep=");
+        *p++ = (char)('0' + cfg_sleep);
         p = str_cpy(p, "\r\n");
     }
 
