@@ -28,8 +28,11 @@ internal static class InFlight
         .Select(c => $"  in flight {Stopwatch.GetElapsedTime(c.Started).TotalSeconds,6:F1} s: {c.What}");
 }
 
-internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IFileSystem
+internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IResumableFileSystem
 {
+    public IFileSystem Inner => inner;
+    public bool CanResume => inner is IResumableFileSystem { CanResume: true };
+
     public Side Side => inner.Side;
     public string DisplayName => inner.DisplayName;
     public char Separator => inner.Separator;
@@ -57,6 +60,12 @@ internal sealed class TracingFileSystem(IFileSystem inner, string tag) : IFileSy
 
     public async Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, CancellationToken ct = default) =>
         new Writer(await InFlight.Track($"{tag} OpenWrite {path}", () => inner.OpenWriteAsync(path, size, modified, ct)), $"{tag} {path}");
+
+    public async Task<IFileReader> OpenReadAsync(string path, long offset, CancellationToken ct = default) =>
+        new Reader(await InFlight.Track($"{tag} OpenRead {path} @{offset}", () => ((IResumableFileSystem)inner).OpenReadAsync(path, offset, ct)), $"{tag} {path}");
+
+    public async Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, long? resumeAt, CancellationToken ct = default) =>
+        new Writer(await InFlight.Track($"{tag} OpenWrite {path} @{resumeAt}", () => ((IResumableFileSystem)inner).OpenWriteAsync(path, size, modified, resumeAt, ct)), $"{tag} {path}");
 
     private sealed class Reader(IFileReader inner, string tag) : IFileReader
     {

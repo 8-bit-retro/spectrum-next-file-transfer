@@ -41,6 +41,7 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
     {
         Engine.JobStarting = OnJobStartingAsync;
         Engine.JobEnded = OnJobEndedAsync;
+        Engine.ReconnectAsync = ReconnectAsync;
         var server = new NextServer(settings.TcpPort) { ChunkSize = settings.ChunkSize, MaxBaud = settings.MaxBaud, ReadReplyDelay = (byte)settings.ReadReplyDelay };
         server.Connected += OnConnected;
         server.Disconnected += OnDisconnected;
@@ -122,6 +123,30 @@ public sealed partial class ConnectionService(Dispatcher dispatcher, AppSettings
             Connection = c;
             ListenerStatus = $"Connected to {c.RemoteEndPoint.Address}";
         });
+    }
+
+    /// <summary>A job lost the link: wait for the Next to dial back in (NXFT resets the ESP and reconnects by itself).</summary>
+    private async Task<IFileSystem?> ReconnectAsync(IFileSystem dead, CancellationToken ct)
+    {
+        if (_server is not { } server)
+            return null;
+        AppendLog("Link lost mid-job: waiting for the Next to reconnect…");
+        try
+        {
+            var fs = await server.WaitForReconnectAsync(dead, ct);
+            AppendLog("Next back: resuming the job.");
+            if (server.Current is { } c)
+            {
+                c.JobRunning = true;
+                c.Link.Profile.Reset();
+            }
+            return fs;
+        }
+        catch (OperationCanceledException)
+        {
+            AppendLog("The Next did not reconnect in time.");
+            throw;
+        }
     }
 
     private static bool InvolvesNext(TransferJob job) => job.Source.Side == Side.Next || job.Destination.Side == Side.Next;

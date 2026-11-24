@@ -18,6 +18,7 @@ public sealed class Rig : IAsyncDisposable
     public TransferEngine Engine { get; } = new();
     public LocalFileSystem Local { get; } = new();
     public SimulatedNext Sim { get; private set; } = null!;
+    /// <summary>The latest connection (a simulated link drop is followed by a new one).</summary>
     public NextConnection Connection { get; private set; } = null!;
     public NextFileSystem Next => Connection.FileSystem;
     public UpcallDispatcher Dispatcher { get; private set; } = null!;
@@ -41,9 +42,15 @@ public sealed class Rig : IAsyncDisposable
         {
             rig.Dispatcher = new UpcallDispatcher(rig.Local, rig.Engine, c);
             rig.Dispatcher.Attach();
-            rig.Engine.StatusSink = (_, s) => c.SendStatusAsync(s);
+            rig.Engine.StatusSink = async (_, s) =>
+            {
+                try { await c.SendStatusAsync(s); }
+                catch (Exception ex) when (ex is LinkException or ObjectDisposedException or IOException) { }
+            };
+            rig.Connection = c;
             connected.TrySetResult(c);
         };
+        rig.Engine.ReconnectAsync = async (dead, ct) => await rig.Server.WaitForReconnectAsync(dead, ct);
         rig.Server.Start();
 
         rig.Sim = new SimulatedNext(rig.SimRoot, options);
@@ -94,7 +101,7 @@ public sealed class Rig : IAsyncDisposable
 
 public class IntegrationTests
 {
-    private static void AssertTreesEqual(string expected, string actual)
+    internal static void AssertTreesEqual(string expected, string actual)
     {
         var e = Directory.EnumerateFileSystemEntries(expected, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(expected, p)).Order().ToList();
         var a = Directory.EnumerateFileSystemEntries(actual, "*", SearchOption.AllDirectories).Select(p => Path.GetRelativePath(actual, p)).Order().ToList();
@@ -103,7 +110,7 @@ public class IntegrationTests
             Assert.Equal(File.ReadAllBytes(Path.Combine(expected, rel)), File.ReadAllBytes(Path.Combine(actual, rel)));
     }
 
-    private static void SeedTree(string root)
+    internal static void SeedTree(string root)
     {
         Directory.CreateDirectory(Path.Combine(root, "sub", "deeper"));
         Directory.CreateDirectory(Path.Combine(root, "empty"));
@@ -576,6 +583,7 @@ public class IntegrationTests
     {
         var rig = await Rig.StartAsync(new SimulatorOptions { Baud = 115200 });
         await using var _ = rig;
+        rig.Engine.ResumeWait = TimeSpan.FromSeconds(1);   // the Next never comes back
         File.WriteAllBytes(rig.SimPath("C:/lost.bin"), Rig.RandomBytes(200_000, 8));
         var job = rig.Engine.Enqueue(JobOperation.Copy, rig.Next, ["C:/lost.bin"], rig.Local, rig.PcRoot);
         while (job.BytesDone == 0)
@@ -609,5 +617,106 @@ public class PathUtilTests
     {
         Assert.True(PathUtil.IsSameOrBeneath("C:/a/b", "C:/a", '/'));
         Assert.False(PathUtil.IsSameOrBeneath("C:/ab", "C:/a", '/'));
+    }
+}
+
+/// <summary>Resume after link loss (phase 6f): the simulated Next drops the link mid-transfer and dials back in.</summary>
+public class ResumeTests
+{
+
+    private const int Big = 1024 * 1024;
+
+    [Fact]
+    public async Task Resume_NextToPc_MidFile()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [300_000] });
+        var data = Rig.RandomBytes(Big, 11);
+        File.WriteAllBytes(rig.SimPath("D:/big.bin"), data);
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/big.bin"], rig.Local, rig.PcRoot);
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(1, job.Resumes);
+        Assert.Equal(2, rig.Sim.Connections);
+        Assert.Equal(data, File.ReadAllBytes(rig.PcPath("big.bin")));
+        Assert.Equal(Big, job.BytesDone);
+        Assert.Contains(job.Warnings, w => w.StartsWith("Link lost", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Resume_PcToNext_MidFile_KeepsThePartialFile()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [300_000] });
+        var data = Rig.RandomBytes(Big, 12);
+        File.WriteAllBytes(rig.PcPath("big.bin"), data);
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("big.bin")], rig.Next, "C:/");
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(1, job.Resumes);
+        Assert.Equal(data, File.ReadAllBytes(rig.SimPath("C:/big.bin")));
+        Assert.Equal(Big, job.BytesDone);
+    }
+
+    [Fact]
+    public async Task Resume_FolderCopy_SurvivesTwoDrops_BothWays()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [40_000, 600_000, 1_300_000, 1_900_000] });
+        var src = rig.PcPath("tree");
+        IntegrationTests.SeedTree(src);
+        File.WriteAllBytes(Path.Combine(src, "sub", "big.bin"), Rig.RandomBytes(Big, 13));
+
+        var up = await rig.RunAsync(JobOperation.Copy, rig.Local, [src], rig.Next, "C:/");
+        Assert.True(up.State == TransferState.Completed, up.Error);
+        Assert.Equal(2, up.Resumes);
+        IntegrationTests.AssertTreesEqual(src, rig.SimPath("C:/tree"));
+
+        Directory.CreateDirectory(rig.PcPath("back"));
+        var down = await rig.RunAsync(JobOperation.Copy, rig.Next, ["C:/tree"], rig.Local, rig.PcPath("back"));
+        Assert.True(down.State == TransferState.Completed, down.Error);
+        Assert.Equal(2, down.Resumes);
+        IntegrationTests.AssertTreesEqual(src, rig.PcPath("back", "tree"));
+        Assert.Empty(Directory.EnumerateFiles(rig.PcRoot, "*.nxft-part", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Resume_NotOffered_ByAnOlderNext_FailsAsBefore()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [300_000], NoResumeSupport = true });
+        File.WriteAllBytes(rig.SimPath("D:/big.bin"), Rig.RandomBytes(Big, 14));
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/big.bin"], rig.Local, rig.PcRoot);
+
+        Assert.Equal(TransferState.Failed, job.State);
+        Assert.Equal(0, job.Resumes);
+        Assert.False(File.Exists(rig.PcPath("big.bin")));
+    }
+
+    [Fact]
+    public async Task Resume_GivesUp_WhenTheNextDoesNotComeBack()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [300_000], ReconnectDelay = null });
+        rig.Engine.ResumeWait = TimeSpan.FromSeconds(1);
+        File.WriteAllBytes(rig.PcPath("big.bin"), Rig.RandomBytes(Big, 15));
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Local, [rig.PcPath("big.bin")], rig.Next, "C:/");
+
+        Assert.Equal(TransferState.Failed, job.State);
+        Assert.Equal(0, job.Resumes);
+        Assert.Contains(job.Warnings, w => w.Contains("partial copy", StringComparison.Ordinal));
+        Assert.True(File.Exists(rig.SimPath("C:/big.bin")));   // kept for a later resume
+    }
+
+    [Fact]
+    public async Task Resume_StopsAfterMaxResumes()
+    {
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [100_000, 200_000, 300_000] });
+        rig.Engine.MaxResumes = 2;
+        File.WriteAllBytes(rig.SimPath("D:/big.bin"), Rig.RandomBytes(Big, 16));
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/big.bin"], rig.Local, rig.PcRoot);
+
+        Assert.Equal(TransferState.Failed, job.State);
+        Assert.Equal(2, job.Resumes);
     }
 }

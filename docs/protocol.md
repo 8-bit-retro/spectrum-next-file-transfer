@@ -65,7 +65,8 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 * **No bytes may arrive while the Next is busy with SD I/O.** The Next fully receives a request into
   RAM, performs any SD read/write, and only then sends its reply; the PC never sends the next request
   before that reply. This is the software substitute for RTS/CTS.
-* `HELLO` resets Next-side state: all open handles are closed (open write handles are aborted).
+* `HELLO` resets Next-side state: all open handles are closed (open write handles are aborted, except resumable
+  ones, see below).
 * PC retry policy: timeout = `2 × wire time + 750 ms`, up to 8 attempts, then the link is reset.
 
 ### 2.2 Field encodings
@@ -82,7 +83,7 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 
 | Type | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | HELLO | ver u8, chunk u16 (proposed) | ver u8, chunk u16 (accepted), maxPayload u16, app str, core str, machine u8 (board id), [curBaud u32, storedBaud u32] |
+| 0x01 | HELLO | ver u8, chunk u16 (proposed) | ver u8, chunk u16 (accepted), maxPayload u16, app str, core str, machine u8 (board id), [curBaud u32, storedBaud u32, [caps u8]] |
 | 0x02 | PING | — | `PONG` (0x82, empty) **or** an upcall frame (§4) |
 | 0x03 | DRIVES | — | n u8, n × { letter u8, flags u8, totalKiB u32, freeKiB u32, label str } |
 | 0x04 | LIST | offset u16, path str | more u8, n u8, n × entry |
@@ -91,9 +92,9 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 | 0x07 | DELETE | path str | — |
 | 0x08 | RMDIR | path str | — (fails `NotEmpty` unless empty) |
 | 0x09 | RENAME | from str, to str | — (same drive only) |
-| 0x0A | OPEN_READ | path str | handle u8, size u32 |
+| 0x0A | OPEN_READ | path str, [offset u32] | handle u8, size u32 (whole file) |
 | 0x0B | READ | handle u8, length u16, [delay u8] | data (shorter than `length` only at EOF) |
-| 0x0C | OPEN_WRITE | size u32, fdate u16, ftime u16, path str | handle u8 |
+| 0x0C | OPEN_WRITE | size u32, fdate u16, ftime u16, path str, [flags u8, offset u32] | handle u8 |
 | 0x0D | WRITE | handle u8, data | written u16 |
 | 0x0E | CLOSE | handle u8, mode u8 (0 commit, 1 abort) | — (abort on a write handle deletes the file) |
 | 0x0F | CRC32 | path str | crc u32 (CRC-32/ISO-HDLC) |
@@ -106,6 +107,15 @@ Leaving transparent mode: ≥1 s silence, `+++` (no CR/LF), ≥1 s silence. The 
 `HELLO` baud trailer (phase 6, optional): `curBaud` is the nominal ladder rate the Next UART runs at (115200 at
 the start of every session), `storedBaud` the last rate the Next confirmed (`baud=` in `NXFT.CFG`, 0 = none). A
 reply without the trailer means the Next cannot change baud; the PC then skips the ladder.
+
+**Resume after link loss (phase 6f, NXFT 0.9.6).** `caps` follows the baud pair (absent = 0). Bit 0 = resume: the
+Next accepts the optional `OPEN_READ` offset (it seeks there; the reply still gives the whole file's size) and the
+optional `OPEN_WRITE` flags + offset. Flag bit 0 *resumable*: if the link drops (or a new `HELLO` arrives) while the
+handle is open, the Next closes the file **without** deleting it. Flag bit 1 *resume*: open the existing file and
+continue writing at `offset` (error `BadPath` if the file is shorter); the PC sends both bits when resuming.
+`CLOSE(abort)` still deletes the file. The PC sends these fields only when bit 0 is set: an older Next would ignore an
+offset and read or write from 0. After a link loss the PC waits for the Next to reconnect (default 60 s) and reopens
+the interrupted file at the last byte the writer confirmed; the side that did not drop keeps its file open.
 
 `STATS` (phase 6, diagnostic; older Next builds answer Unsupported): times are in raster-line ticks
 (`fps × linesPerFrame` per second, ~64 µs). `rx` = SOF → frame complete; `work` = frame complete → reply

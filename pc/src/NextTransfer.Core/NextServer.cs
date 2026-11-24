@@ -17,7 +17,7 @@ public sealed class NextConnection : IAsyncDisposable
         Link = link;
         Info = info;
         RemoteEndPoint = (IPEndPoint)client.Client.RemoteEndPoint!;
-        FileSystem = new NextFileSystem(link, $"Next ({RemoteEndPoint.Address})");
+        FileSystem = new NextFileSystem(link, $"Next ({RemoteEndPoint.Address})", info.SupportsResume);
     }
 
     public NextLink Link { get; }
@@ -199,6 +199,7 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
     private UdpClient? _udp;
     private Task? _acceptLoop, _discoveryLoop;
     private NextConnection? _current;
+    private NextConnection? _ready;     // _current once negotiation is done and Connected has been raised
 
     public int ChunkSize { get; set; } = ProtocolConstants.DefaultChunkSize;
 
@@ -273,6 +274,7 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
                         var rate = await connection.NegotiateBaudAsync(MaxBaud, line => Log?.Invoke(this, line), _cts.Token);
                         Log?.Invoke(this, $"Link speed: {rate:N0} baud.");
                     }
+                    Volatile.Write(ref _ready, connection);
                     Connected?.Invoke(this, connection);
                     connection.StartPolling();
                     Log?.Invoke(this, $"Next connected: {connection.Info.AppVersion}, core {connection.Info.CoreVersion}, chunk {connection.Link.ChunkSize}.");
@@ -283,6 +285,21 @@ public sealed class NextServer(int tcpPort = ProtocolConstants.TcpPort, int disc
                     client.Dispose();
                 }
             });
+        }
+    }
+
+    /// <summary>
+    /// For <see cref="TransferEngine.ReconnectAsync"/>: waits until a Next connection other than the one behind
+    /// <paramref name="dead"/> is fully set up (handshake and baud switch done) and returns its file system.
+    /// Cancellation (the engine's resume wait) throws.
+    /// </summary>
+    public async Task<NextFileSystem> WaitForReconnectAsync(IFileSystem dead, CancellationToken ct)
+    {
+        while (true)
+        {
+            if (Volatile.Read(ref _ready) is { Link.IsFaulted: false } c && c == Volatile.Read(ref _current) && !ReferenceEquals(c.FileSystem, dead))
+                return c.FileSystem;
+            await Task.Delay(100, ct);
         }
     }
 

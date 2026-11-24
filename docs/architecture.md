@@ -90,9 +90,13 @@ pages. **Never deploy that build to hardware.**
 
 `pc/src/NextTransfer.Bench` is a headless hardware bench: it hosts the PC side like the app and copies one Next file
 to the PC repeatedly for a matrix of settings (max baud, READ delay, chunk, NXFT.CFG options it uploads), checks the
-SHA-256 and logs where failed runs stopped (`--upload`/`--require-version` deploy a new NXFT first). The WPF app must
+SHA-256 and logs where failed runs stopped, with each run's and stall's age since connect and since the last baud
+switch (`--upload`/`--require-version` deploy a new NXFT first; `--reswitch` re-switches baud on the same connection
+before every run). The WPF app must
 be closed while it runs (both use TCP 2350). `tools/cspect.ps1` launches the CSpect emulator. `tools/sync.ps1` deploys via NextSync (not currently used).
-`docs/` holds this document, the protocol, the plan and the running status.
+`--direction up` copies a PC file to the Next and checks it with the Next's CRC-32. Jobs resume after a link loss as in
+the app, and each result shows the resume count. `docs/` holds this document, the protocol, the plan and the running
+status.
 
 ## 3. How it works
 
@@ -175,6 +179,17 @@ PC → Next, one file: `OPEN_WRITE` (size, timestamp, path) → n × `WRITE` (ch
 Next → PC: `OPEN_READ` → n × `READ` → `CLOSE`. Folders are walked recursively by the engine. `STATUS`
 frames carry progress to the Next display. Conflict policy (ask, overwrite, skip, keep both) is applied
 by the PC.
+
+**Resume after link loss (phase 6f).** The ESP passthrough freezes now and then (status.md §6e). NXFT resets the
+ESP and dials back in by itself. `TransferEngine.ReconnectAsync` (set by the app and the bench to
+`NextServer.WaitForReconnectAsync`) lets a running job wait for that new connection (`ResumeWait`, 60 s;
+`MaxResumes`, 10 per job), swap the new `NextFileSystem` into `job.Source`/`Destination` and carry on. Planning and
+per-item steps (stat, mkdir, conflicts, deletes for a move) are simply repeated. A file copy reopens only the side
+on the dead link, at the last confirmed offset, through `IResumableFileSystem` (OPEN_READ offset, or OPEN_WRITE
+resume on a partial file the Next kept); the PC side and its `.nxft-part` file stay open, and bytes already read but
+not confirmed written are kept and re-sent. `TransferJob.Resumes` counts resumes, and each one adds a warning. A
+Next without the resume capability behaves as before (the job fails). The simulator's `DropLinkAfterBytes` and
+`ReconnectDelay` options reproduce this in the tests.
 
 ### 3.6 Next-side memory
 

@@ -108,6 +108,26 @@ public enum CloseMode : byte
     Abort = 1,
 }
 
+/// <summary>HELLO trailer capability bits (phase 6f).</summary>
+[Flags]
+public enum NextCaps : byte
+{
+    None = 0,
+    /// <summary>OPEN_READ takes an offset; OPEN_WRITE takes flags + offset and can keep a partial file over a link loss.</summary>
+    Resume = 0x01,
+}
+
+/// <summary>Optional OPEN_WRITE flags (phase 6f; only sent when the Next reports <see cref="NextCaps.Resume"/>).</summary>
+[Flags]
+public enum OpenWriteFlags : byte
+{
+    None = 0,
+    /// <summary>Keep the partial file if the link drops (a later OPEN_WRITE with <see cref="Resume"/> continues it).</summary>
+    Resumable = 0x01,
+    /// <summary>Open the existing file and continue writing at the request's offset.</summary>
+    Resume = 0x02,
+}
+
 [Flags]
 public enum FatAttributes : byte
 {

@@ -3,7 +3,7 @@ using NextTransfer.Protocol;
 namespace NextTransfer.Core;
 
 /// <summary>The Next's file system, accessed over a <see cref="NextLink"/>.</summary>
-public sealed class NextFileSystem(NextLink link, string displayName) : IFileSystem
+public sealed class NextFileSystem(NextLink link, string displayName, bool canResume = false) : IResumableFileSystem
 {
     private static readonly TimeSpan SlowOperation = TimeSpan.FromSeconds(10);
     private const string IllegalFatChars = "\\/:*?\"<>|";
@@ -14,6 +14,7 @@ public sealed class NextFileSystem(NextLink link, string displayName) : IFileSys
     public char Separator => '/';
     public bool IsAvailable => !link.IsFaulted;
     public long MaxFileSize => uint.MaxValue;
+    public bool CanResume => canResume;
 
     public async Task<IReadOnlyList<DriveRecord>> GetDrivesAsync(CancellationToken ct = default)
     {
@@ -69,18 +70,32 @@ public sealed class NextFileSystem(NextLink link, string displayName) : IFileSys
         return Messages.DecodeU32(reply.Payload.Span);
     }
 
-    public async Task<IFileReader> OpenReadAsync(string path, CancellationToken ct = default)
+    public Task<IFileReader> OpenReadAsync(string path, CancellationToken ct = default) => OpenReadAsync(path, 0, ct);
+
+    public async Task<IFileReader> OpenReadAsync(string path, long offset, CancellationToken ct = default)
     {
-        var reply = await link.RequestAsync(MessageType.OpenRead, Messages.EncodePath(path), ct, SlowOperation);
+        if (offset != 0 && !canResume)
+            throw new ProtocolException(ErrorCode.Unsupported, "This NXFT cannot resume a read.");
+        // The offset goes only to a Next that understands it: an older one would ignore it and read from 0.
+        var reply = await link.RequestAsync(MessageType.OpenRead, Messages.EncodeOpenRead(path, offset != 0 ? (uint)offset : null), ct, SlowOperation);
         var (handle, size) = Messages.DecodeOpenReadResponse(reply.Payload.Span);
         return new Reader(link, handle, size);
     }
 
-    public async Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, CancellationToken ct = default)
+    public Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, CancellationToken ct = default) =>
+        OpenWriteAsync(path, size, modified, null, ct);
+
+    public async Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, long? resumeAt, CancellationToken ct = default)
     {
         if (size > MaxFileSize)
             throw new ProtocolException(ErrorCode.Unsupported, "Files of 4 GB or more cannot be stored on a FAT32 card.");
-        var reply = await link.RequestAsync(MessageType.OpenWrite, Messages.EncodeOpenWrite(new OpenWriteRequest((uint)size, modified, path)), ct, SlowOperation);
+        if (resumeAt is not null && !canResume)
+            throw new ProtocolException(ErrorCode.Unsupported, "This NXFT cannot resume a write.");
+        var flags = !canResume ? OpenWriteFlags.None
+            : resumeAt is null ? OpenWriteFlags.Resumable
+            : OpenWriteFlags.Resumable | OpenWriteFlags.Resume;
+        var request = new OpenWriteRequest((uint)size, modified, path, flags, (uint)(resumeAt ?? 0));
+        var reply = await link.RequestAsync(MessageType.OpenWrite, Messages.EncodeOpenWrite(request), ct, SlowOperation);
         return new Writer(link, Messages.DecodeU8(reply.Payload.Span));
     }
 

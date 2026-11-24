@@ -12,7 +12,11 @@ using NextTransfer.Protocol;
 // Usage: NextTransfer.Bench --src D:/NXFT/rand1m.bin --dst <PC folder> --expect <local copy>
 //                           --set "<maxBaud>:<readDelayMs>:<chunk> [txpace=N,us] [flow=N]" [--set ...]
 //                           [--runs N] [--settle S] [--log FILE] [--port N] [--no-discovery]
-//                           [--upload <local file> <Next path>] [--require-version <text>]
+//                           [--upload <local file> <Next path>] [--require-version <text>] [--reswitch]
+// --reswitch drops the link to 115200 and back before every run on the same TCP connection, to separate a baud switch
+// from a new connection as the stall trigger. Each run and stall logs the time since connect and since the last switch.
+// --direction up copies the --expect file to the Next folder --dst instead and checks it with the Next's CRC-32
+// (--src is then unused). Jobs resume after a link loss as in the app (phase 6f); each result shows the resume count.
 // Options after the rates are written into the Next's NXFT.CFG (NXFT 0.9.4 re-reads it on upload); the original
 // file is put back at the end.
 
@@ -22,6 +26,8 @@ var runs = 3;
 var settle = 0;
 var port = ProtocolConstants.TcpPort;
 var discovery = ProtocolConstants.DiscoveryPort;
+var reswitch = false;
+var upload = false;
 var sets = new List<(int MaxBaud, byte Delay, int Chunk, string Options)>();
 
 for (var i = 0; i < args.Length; i++)
@@ -39,6 +45,8 @@ for (var i = 0; i < args.Length; i++)
         case "--no-discovery": discovery = -1; break;
         case "--upload": uploadFrom = Next(); uploadTo = Next(); break;
         case "--require-version": requireVersion = Next(); break;
+        case "--reswitch": reswitch = true; break;
+        case "--direction": upload = Next() switch { "up" => true, "down" => false, var d => throw new ArgumentException($"--direction {d}?") }; break;
         case "--set":
             var words = Next().Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var p = words[0].Split(':');
@@ -49,15 +57,25 @@ for (var i = 0; i < args.Length; i++)
             return 2;
     }
 }
-if (src is null || dst is null || expectPath is null || sets.Count == 0)
+if ((src is null && !upload) || dst is null || expectPath is null || sets.Count == 0)
 {
-    Console.Error.WriteLine("Need --src, --dst, --expect and at least one --set.");
+    Console.Error.WriteLine("Need --src (unless --direction up), --dst, --expect and at least one --set.");
     return 2;
 }
 
-Directory.CreateDirectory(dst);
-var expected = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(expectPath)));
-var outFile = Path.Combine(dst, src[(src.LastIndexOf('/') + 1)..]);
+// The engine splits local paths on '': a path written with '/' would become one long name (and folders on the Next).
+expectPath = Path.GetFullPath(expectPath);
+var expectBytes = File.ReadAllBytes(expectPath);
+var expected = Convert.ToHexStringLower(SHA256.HashData(expectBytes));
+var expectedCrc = Crc32.Compute(expectBytes);
+string outFile;
+if (upload)
+    outFile = dst.TrimEnd('/') + "/" + Path.GetFileName(expectPath);
+else
+{
+    Directory.CreateDirectory(dst);
+    outFile = Path.Combine(dst!, src![(src!.LastIndexOf('/') + 1)..]);
+}
 var logLock = new object();
 
 void Log(string line)
@@ -81,10 +99,13 @@ server.Log += (_, line) => Log(line);
 
 var connectedSignal = new SemaphoreSlim(0);
 NextConnection? ready = null;   // set once negotiation is done (Connected), cleared on disconnect
+long connectedAt = 0, switchedAt = 0;   // Stopwatch timestamps: Connected (includes its baud switch), last switch
+double Since(long t) => t == 0 ? double.NaN : Stopwatch.GetElapsedTime(t).TotalSeconds;
 server.Disconnected += (_, c) => Interlocked.CompareExchange(ref ready, null, c);
 server.Connected += (_, c) =>
 {
     ready = c;
+    connectedAt = switchedAt = Stopwatch.GetTimestamp();
     new UpcallDispatcher(local, engine, c).Attach();
     engine.StatusSink = async (_, s) =>
     {
@@ -92,6 +113,17 @@ server.Connected += (_, c) =>
         catch (Exception ex) when (ex is LinkException or ObjectDisposedException or IOException) { }
     };
     connectedSignal.Release();
+};
+
+// Resume after a link loss, as the app does: wait for the Next to dial back in and carry on over the new link.
+engine.ReconnectAsync = async (dead, ct) =>
+{
+    Log("Link lost mid-job: waiting for the Next to reconnect…");
+    var fs = await server.WaitForReconnectAsync(dead is TracingFileSystem t ? t.Inner : dead, ct);
+    Log("Next back: resuming.");
+    if (server.Current is { } c)
+        c.JobRunning = true;
+    return new TracingFileSystem(fs, "next");
 };
 
 var jobStart = 0L;
@@ -118,7 +150,9 @@ engine.JobEnded = async job =>
 };
 
 server.Start();
-Log($"Bench: {sets.Count} set(s) x {runs} run(s), {src} -> {dst}, expect {expected[..8]}…");
+Log(upload
+    ? $"Bench: {sets.Count} set(s) x {runs} run(s), {expectPath} -> Next {dst}, expect CRC {expectedCrc:x8}"
+    : $"Bench: {sets.Count} set(s) x {runs} run(s), {src} -> {dst}, expect {expected[..8]}…");
 
 async Task<NextConnection> WaitConnectedAsync(TimeSpan timeout)
 {
@@ -189,6 +223,7 @@ async Task ApplyAsync(NextConnection c, (int MaxBaud, byte Delay, int Chunk, str
         {
             Log("Flow/sleep option changed: re-switching the link speed.");
             await c.NegotiateBaudAsync(ProtocolConstants.BaudLadder[0], Log);
+            switchedAt = Stopwatch.GetTimestamp();
         }
     }
     server.ChunkSize = set.Chunk;
@@ -199,6 +234,7 @@ async Task ApplyAsync(NextConnection c, (int MaxBaud, byte Delay, int Chunk, str
     if (c.Link.Baud != set.MaxBaud)
     {
         var rate = await c.NegotiateBaudAsync(set.MaxBaud, Log);
+        switchedAt = Stopwatch.GetTimestamp();
         Log($"Link speed: {rate:N0} baud.");
     }
 }
@@ -230,6 +266,10 @@ if (uploadFrom is not null && uploadTo is not null)
             }
             if ((await fs.StatAsync(temp))?.Size != bytes.Length)
                 throw new IOException($"{temp} has the wrong size after upload.");
+            var crc = await fs.Crc32Async(temp);
+            if (crc != Crc32.Compute(bytes))
+                throw new IOException($"{temp} has the wrong CRC-32 after upload ({crc:x8}, expected {Crc32.Compute(bytes):x8}).");
+            Log($"Upload CRC-32 OK ({crc:x8}).");
             if (await fs.StatAsync(uploadTo) is not null)
                 await fs.DeleteFileAsync(uploadTo);
             await fs.RenameAsync(temp, uploadTo);
@@ -254,7 +294,13 @@ foreach (var set in sets)
         string result;
         try
         {
-            var c = await WaitConnectedAsync(TimeSpan.FromSeconds(120));
+            var c = await WaitConnectedAsync(TimeSpan.FromSeconds(uploadFrom is not null && run == 1 && set == sets[0] ? 300 : 120));
+            if (reswitch && Since(switchedAt) > 1 && c.Link.Baud > ProtocolConstants.BaudLadder[0])
+            {
+                Log("Re-switching the link speed on the same connection.");
+                await c.NegotiateBaudAsync(ProtocolConstants.BaudLadder[0], Log);
+                switchedAt = Stopwatch.GetTimestamp();
+            }
             await ApplyAsync(c, set);
             if (settle > 0)
             {
@@ -262,12 +308,19 @@ foreach (var set in sets)
                 await Task.Delay(TimeSpan.FromSeconds(settle));
                 c = await WaitConnectedAsync(TimeSpan.FromSeconds(120));
             }
-            if (File.Exists(outFile))
+            if (!upload && File.Exists(outFile))
                 File.Delete(outFile);
-            Log($"=== {name} run {run}: baud {c.Link.Baud}, chunk {c.Link.ChunkSize}, delay {c.Link.ReadReplyDelay}");
+            var connAge = Since(connectedAt);
+            var switchAge = Since(switchedAt);
+            Log(string.Create(inv, $"=== {name} run {run}: baud {c.Link.Baud}, chunk {c.Link.ChunkSize}, delay {c.Link.ReadReplyDelay}, connected {connAge:F1} s ago, switched {switchAge:F1} s ago"));
             var sw = Stopwatch.StartNew();
-            var job = engine.Enqueue(JobOperation.Copy, new TracingFileSystem(c.FileSystem, "next"), [src], new TracingFileSystem(local, "pc"), dst);
-            // Watchdog: a job once hung after a link loss (2026-11-24); cancel it after 30 s without progress.
+            var lastProgressAt = 0.0;
+            var job = upload
+                ? engine.Enqueue(JobOperation.Copy, new TracingFileSystem(local, "pc"), [expectPath], new TracingFileSystem(c.FileSystem, "next"), dst)
+                : engine.Enqueue(JobOperation.Copy, new TracingFileSystem(c.FileSystem, "next"), [src!], new TracingFileSystem(local, "pc"), dst);
+            // Watchdog: a job once hung after a link loss (2026-11-24); cancel it after a quiet spell longer than
+            // a resume may take (the engine's ResumeWait).
+            var quiet = engine.ResumeWait + TimeSpan.FromSeconds(30);
             long lastBytes = -1;
             var lastProgress = Stopwatch.StartNew();
             var cancelled = false;
@@ -278,8 +331,9 @@ foreach (var set in sets)
                 {
                     lastBytes = job.BytesDone;
                     lastProgress.Restart();
+                    lastProgressAt = sw.Elapsed.TotalSeconds;
                 }
-                else if (lastProgress.Elapsed > TimeSpan.FromSeconds(cancelled ? 60 : 30))
+                else if (lastProgress.Elapsed > (cancelled ? TimeSpan.FromSeconds(60) : quiet))
                 {
                     if (cancelled)
                     {
@@ -302,7 +356,7 @@ foreach (var set in sets)
                         }
                         Environment.Exit(3);
                     }
-                    Log($"Watchdog: no progress for 30 s at {job.BytesDone} B ({job.State}); cancelling the job.");
+                    Log($"Watchdog: no progress for {quiet.TotalSeconds:F0} s at {job.BytesDone} B ({job.State}); cancelling the job.");
                     foreach (var line in InFlight.Report())
                         Log(line);
                     job.Cancel();
@@ -311,11 +365,23 @@ foreach (var set in sets)
                 }
             }
             var secs = sw.Elapsed.TotalSeconds;
-            var hash = job.State == TransferState.Completed && File.Exists(outFile)
-                ? (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(outFile))) == expected ? "hash OK" : "hash BAD")
-                : "-";
+            string hash;
+            if (job.State != TransferState.Completed)
+                hash = "-";
+            else if (upload)
+            {
+                var next = await WaitConnectedAsync(TimeSpan.FromSeconds(120));
+                var crc = await next.FileSystem.Crc32Async(outFile);
+                hash = crc == expectedCrc ? "CRC OK" : $"CRC BAD ({crc:x8})";
+            }
+            else
+                hash = File.Exists(outFile) && Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(outFile))) == expected ? "hash OK" : "hash BAD";
+            foreach (var w in job.Warnings)
+                Log("    " + w);
+            var onset = job.State == TransferState.Completed ? ""
+                : string.Create(inv, $", stall {connAge + lastProgressAt:F1} s after connect / {switchAge + lastProgressAt:F1} s after switch");
             result = string.Create(inv,
-                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}{(job.Error is null ? "" : ", " + job.Error)}");
+                $"{name} run {run}: {job.State} {job.BytesDone}/{job.BytesTotal} B in {secs:F1} s = {job.BytesDone / 1024.0 / secs:F2} KB/s, {hash}, resumes {job.Resumes}{onset}{(job.Error is null ? "" : ", " + job.Error)}");
         }
         catch (Exception ex) when (ex is TimeoutException or LinkException or ProtocolException or ObjectDisposedException or IOException)
         {

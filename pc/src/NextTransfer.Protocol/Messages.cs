@@ -56,16 +56,19 @@ public sealed record DriveRecord(char Letter, DriveFlags Flags, uint TotalKiB, u
 
 public sealed record HelloRequest(byte Version, ushort ChunkSize);
 
-/// <summary>HELLO reply. <paramref name="CurrentBaud"/> / <paramref name="StoredBaud"/> are the optional phase 6 trailer (0 = absent, i.e. no baud support).</summary>
+/// <summary>HELLO reply. <paramref name="CurrentBaud"/> / <paramref name="StoredBaud"/> are the optional phase 6 trailer (0 = absent, i.e. no baud support);
+/// <paramref name="Caps"/> follows them (phase 6f; absent = none).</summary>
 public sealed record HelloResponse(byte Version, ushort ChunkSize, ushort MaxPayload, string AppVersion, string CoreVersion, byte MachineId,
-    uint CurrentBaud = 0, uint StoredBaud = 0)
+    uint CurrentBaud = 0, uint StoredBaud = 0, NextCaps Caps = NextCaps.None)
 {
     public bool SupportsBaud => CurrentBaud != 0;
+    public bool SupportsResume => (Caps & NextCaps.Resume) != 0;
 }
 
 public sealed record ListPage(bool More, IReadOnlyList<DirEntry> Entries);
 
-public sealed record OpenWriteRequest(uint Size, DateTime? Modified, string Path);
+/// <param name="Flags">Optional trailer (phase 6f): sent with <paramref name="Offset"/> only when not <see cref="OpenWriteFlags.None"/>.</param>
+public sealed record OpenWriteRequest(uint Size, DateTime? Modified, string Path, OpenWriteFlags Flags = OpenWriteFlags.None, uint Offset = 0);
 
 public sealed record StatusNotice(ushort JobId, ushort FilesDone, ushort FilesTotal, uint BytesDone, uint BytesTotal, string Name,
     JobStatusState State = JobStatusState.Running);
@@ -102,14 +105,18 @@ public static class Messages
     public static byte[] EncodeHelloResponse(HelloResponse m) =>
         EncodeHelloTrailer(new PayloadWriter().U8(m.Version).U16(m.ChunkSize).U16(m.MaxPayload).Str(m.AppVersion).Str(m.CoreVersion).U8(m.MachineId), m);
 
+    // The caps byte can only follow the baud pair: a Next with caps always sends both.
     private static byte[] EncodeHelloTrailer(PayloadWriter w, HelloResponse m) =>
-        (m.CurrentBaud != 0 ? w.U32(m.CurrentBaud).U32(m.StoredBaud) : w).ToArray();
+        (m.CurrentBaud != 0 ? (m.Caps != NextCaps.None ? w.U32(m.CurrentBaud).U32(m.StoredBaud).U8((byte)m.Caps) : w.U32(m.CurrentBaud).U32(m.StoredBaud)) : w).ToArray();
 
     public static HelloResponse DecodeHelloResponse(ReadOnlySpan<byte> p)
     {
         var r = new PayloadReader(p);
         var response = new HelloResponse(r.U8(), r.U16(), r.U16(), r.Str(), r.Str(), r.U8());
-        return r.Remaining >= 8 ? response with { CurrentBaud = r.U32(), StoredBaud = r.U32() } : response;
+        if (r.Remaining < 8)
+            return response;
+        response = response with { CurrentBaud = r.U32(), StoredBaud = r.U32() };
+        return r.Remaining >= 1 ? response with { Caps = (NextCaps)r.U8() } : response;
     }
 
     // --- DRIVES / PC_DRIVES ---
@@ -204,6 +211,23 @@ public static class Messages
         return (r.Str(), r.Str());
     }
 
+    // --- OPEN_READ ---
+    /// <param name="offset">Optional (phase 6f, only to a Next with <see cref="NextCaps.Resume"/>): start reading here.</param>
+    public static byte[] EncodeOpenRead(string path, uint? offset = null)
+    {
+        var w = new PayloadWriter().Str(path);
+        if (offset is { } o)
+            w.U32(o);
+        return w.ToArray();
+    }
+
+    public static (string Path, uint Offset) DecodeOpenRead(ReadOnlySpan<byte> p)
+    {
+        var r = new PayloadReader(p);
+        var path = r.Str();
+        return (path, r.Remaining >= 4 ? r.U32() : 0);
+    }
+
     // --- OPEN_READ response ---
     public static byte[] EncodeOpenReadResponse(byte handle, uint size) => new PayloadWriter().U8(handle).U32(size).ToArray();
 
@@ -234,7 +258,10 @@ public static class Messages
     public static byte[] EncodeOpenWrite(OpenWriteRequest m)
     {
         var (date, time) = FatTime.Encode(m.Modified);
-        return new PayloadWriter().U32(m.Size).U16(date).U16(time).Str(m.Path).ToArray();
+        var w = new PayloadWriter().U32(m.Size).U16(date).U16(time).Str(m.Path);
+        if (m.Flags != OpenWriteFlags.None)
+            w.U8((byte)m.Flags).U32(m.Offset);
+        return w.ToArray();
     }
 
     public static OpenWriteRequest DecodeOpenWrite(ReadOnlySpan<byte> p)
@@ -243,7 +270,8 @@ public static class Messages
         var size = r.U32();
         var date = r.U16();
         var time = r.U16();
-        return new OpenWriteRequest(size, FatTime.Decode(date, time), r.Str());
+        var request = new OpenWriteRequest(size, FatTime.Decode(date, time), r.Str());
+        return r.Remaining >= 5 ? request with { Flags = (OpenWriteFlags)r.U8(), Offset = r.U32() } : request;
     }
 
     // --- WRITE ---

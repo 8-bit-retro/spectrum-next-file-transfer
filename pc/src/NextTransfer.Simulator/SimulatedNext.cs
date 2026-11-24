@@ -46,6 +46,16 @@ public sealed class SimulatorOptions
 
     /// <summary>Omit the HELLO baud trailer, like a Next build older than 0.7.</summary>
     public bool NoBaudSupport { get; set; }
+
+    /// <summary>Omit the HELLO caps byte (no resume), like a Next build older than 0.9.6.</summary>
+    public bool NoResumeSupport { get; set; }
+
+    /// <summary>File bytes (READ replies + WRITE payloads) after which the link drops, once each; empty = never.
+    /// After a drop the simulated Next reconnects after <see cref="ReconnectDelay"/>, as NXFT does after an ESP reset.</summary>
+    public IReadOnlyList<long> DropLinkAfterBytes { get; set; } = [];
+
+    /// <summary>Time before reconnecting after a simulated drop; null = never reconnect.</summary>
+    public TimeSpan? ReconnectDelay { get; set; } = TimeSpan.FromMilliseconds(300);
 }
 
 /// <summary>
@@ -68,6 +78,11 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     private long _wireClockMs;
     private int _previousBaud;
     private long _revertAtMs = -1;
+    private string? _host;
+    private int _port;
+    private long _fileBytes;
+    private int _dropsDone;
+    private bool _dropNow;
     private bool _baudFailed;        // the last switch failed: the next ECHO answers ERROR Io; any request clears it   // _clock time at which a broken link reverts; -1 = link healthy
 
     public string Root { get; } = Path.GetFullPath(root);
@@ -75,15 +90,19 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
     public StatusNotice? LastStatus { get; private set; }
     public int RequestsHandled { get; private set; }
     public int NaksSent { get; private set; }
+    public int Connections { get; private set; }
 
     public event EventHandler<StatusNotice>? StatusReceived;
     public event EventHandler<string>? Log;
 
     public async Task ConnectAsync(string host, int port, CancellationToken ct = default)
     {
+        _host = host;
+        _port = port;
         _client = new TcpClient { NoDelay = true };
         await _client.ConnectAsync(host, port, ct);
         _stream = _client.GetStream();
+        Connections++;
         Log?.Invoke(this, $"Connected to {host}:{port}.");
     }
 
@@ -97,31 +116,72 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
 
     public async Task RunAsync(CancellationToken ct = default)
     {
+        try
+        {
+            while (await RunConnectionAsync(ct) && _options.ReconnectDelay is { } delay && !ct.IsCancellationRequested)
+            {
+                // Simulated ESP freeze: the Next resets the ESP and dials back in, as NXFT does.
+                await Task.Delay(delay, ct);
+                await ConnectAsync(_host!, _port, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) { }   // disposed while running
+        finally
+        {
+            CloseAllHandles();
+            foreach (var pending in _upcalls)
+                pending.Completion.TrySetCanceled();
+        }
+    }
+
+    /// <returns>True when the connection ended by a simulated drop.</returns>
+    private async Task<bool> RunConnectionAsync(CancellationToken ct)
+    {
         var stream = _stream ?? throw new InvalidOperationException("Not connected.");
         var decoder = new FrameDecoder();
         var buffer = new byte[16384];
+        _lastSeq = null;
+        _lastReply = null;
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 var read = await stream.ReadAsync(buffer, ct);
                 if (read == 0)
-                    break;
+                    return false;
                 foreach (var frame in decoder.Push(buffer.AsSpan(0, read)))
                 {
                     await ThrottleAsync(frame.WireLength, ct);
                     if (!await HandleFrameAsync(frame, ct))
-                        return;
+                        return false;
+                    if (_dropNow)
+                    {
+                        _dropNow = false;
+                        Log?.Invoke(this, $"Simulated link drop at {_fileBytes} file bytes.");
+                        CloseAllHandles();
+                        _client?.Client.Close(0);   // abortive: the PC sees the connection reset
+                        _client?.Dispose();
+                        return true;
+                    }
                 }
             }
+            return false;
         }
-        catch (OperationCanceledException) { }
-        catch (IOException) { }
-        finally
+        catch (IOException)
         {
-            CloseAllHandles();
-            foreach (var pending in _upcalls)
-                pending.Completion.TrySetCanceled();
+            return false;
+        }
+    }
+
+    /// <summary>Counts file bytes and arms a drop (the request is executed but its reply never sent).</summary>
+    private void CountFileBytes(int n)
+    {
+        _fileBytes += n;
+        if (_dropsDone < _options.DropLinkAfterBytes.Count && _fileBytes >= _options.DropLinkAfterBytes[_dropsDone])
+        {
+            _dropsDone++;
+            _dropNow = true;
         }
     }
 
@@ -172,6 +232,8 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
             RequestsHandled++;
         }
 
+        if (_dropNow)
+            return true;   // the reply is lost with the link
         await SendAsync(reply, ct, faults: true);
 
         switch (frame.Type)
@@ -232,7 +294,12 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                 var hello0 = new HelloResponse(ProtocolConstants.Version, chunk, ProtocolConstants.MaxPayload, "NXFT-SIM 0.1", "3.02.00", 0xFA);
                 return Messages.EncodeHelloResponse(_options.NoBaudSupport
                     ? hello0
-                    : hello0 with { CurrentBaud = (uint)(Baud > 0 ? Baud : 115200), StoredBaud = (uint)_options.StoredBaud });
+                    : hello0 with
+                    {
+                        CurrentBaud = (uint)(Baud > 0 ? Baud : 115200),
+                        StoredBaud = (uint)_options.StoredBaud,
+                        Caps = _options.NoResumeSupport ? NextCaps.None : NextCaps.Resume,
+                    });
             }
 
             case MessageType.Ping:
@@ -323,10 +390,14 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
 
             case MessageType.OpenRead:
             {
-                var full = Resolve(Messages.DecodePath(p));
+                var (path, offset) = Messages.DecodeOpenRead(p);
+                var full = Resolve(path);
                 if (!File.Exists(full))
                     throw new ProtocolException(ErrorCode.NotFound, "Not found");
-                var handle = AllocateHandle(new OpenFile(full, File.OpenRead(full), Writing: false, null));
+                var stream = File.OpenRead(full);
+                if (!_options.NoResumeSupport)   // an old Next ignores the offset
+                    stream.Position = Math.Min(offset, stream.Length);
+                var handle = AllocateHandle(new OpenFile(full, stream, Writing: false, null));
                 return Messages.EncodeOpenReadResponse(handle, (uint)new FileInfo(full).Length);
             }
 
@@ -336,6 +407,7 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                 var file = GetHandle(handle, writing: false);
                 var data = new byte[Math.Min((int)length, ProtocolConstants.MaxPayload)];
                 var n = file.Stream.ReadAtLeast(data, data.Length, throwOnEndOfStream: false);
+                CountFileBytes(n);
                 return data.AsSpan(0, n).ToArray();
             }
 
@@ -347,14 +419,25 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
                     throw new ProtocolException(ErrorCode.Exists, "A folder has that name");
                 if (!Directory.Exists(Path.GetDirectoryName(full)))
                     throw new ProtocolException(ErrorCode.NotFound, "Parent missing");
-                var stream = new FileStream(full, FileMode.Create, FileAccess.Write);
-                return Messages.EncodeU8(AllocateHandle(new OpenFile(full, stream, Writing: true, request.Modified)));
+                var flags = _options.NoResumeSupport ? OpenWriteFlags.None : request.Flags;
+                FileStream stream;
+                if (flags.HasFlag(OpenWriteFlags.Resume))
+                {
+                    if (!File.Exists(full) || new FileInfo(full).Length < request.Offset)
+                        throw new ProtocolException(ErrorCode.BadPath, "Nothing to resume");
+                    stream = new FileStream(full, FileMode.Open, FileAccess.Write) { Position = request.Offset };
+                }
+                else
+                    stream = new FileStream(full, FileMode.Create, FileAccess.Write);
+                return Messages.EncodeU8(AllocateHandle(new OpenFile(full, stream, Writing: true, request.Modified,
+                    Keep: flags.HasFlag(OpenWriteFlags.Resumable))));
             }
 
             case MessageType.Write:
             {
                 var (handle, data) = Messages.DecodeWrite(p);
                 GetHandle(handle, writing: true).Stream.Write(data);
+                CountFileBytes(data.Length);
                 return Messages.EncodeU16((ushort)data.Length);
             }
 
@@ -463,7 +546,7 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
         foreach (var file in _handles.Values)
         {
             file.Stream.Dispose();
-            if (file.Writing)
+            if (file.Writing && !file.Keep)   // a resumable write survives the link loss (NXFT 0.9.6)
                 File.Delete(file.Path);
         }
         _handles.Clear();
@@ -507,7 +590,7 @@ public sealed class SimulatedNext(string root, SimulatorOptions? options = null)
         CloseAllHandles();
     }
 
-    private sealed record OpenFile(string Path, FileStream Stream, bool Writing, DateTime? Modified);
+    private sealed record OpenFile(string Path, FileStream Stream, bool Writing, DateTime? Modified, bool Keep = false);
 
     private sealed class PendingUpcall(MessageType type, byte[] payload)
     {

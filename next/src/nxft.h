@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.9.5"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.6"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -72,6 +72,11 @@
 #define E_UNSUPPORTED  9
 #define E_BADFRAME     10
 #define E_BUSY         11
+
+/* HELLO caps byte (6f) and optional OPEN_WRITE flags */
+#define CAPS_RESUME    0x01
+#define OW_RESUMABLE   0x01           /* keep the partial file if the link drops */
+#define OW_RESUME      0x02           /* open the existing file and continue at the offset */
 
 #define SIDE_NEXT 0
 #define SIDE_PC   1

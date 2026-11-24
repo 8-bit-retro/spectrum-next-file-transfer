@@ -16,10 +16,12 @@
 struct handle {
     uint8_t mode;
     uint8_t esx;
+    uint8_t keep;               /* OW_RESUMABLE write: a link loss closes it without deleting (6f) */
     char *path;                 /* 256 bytes in the work page */
 };
 
 static struct handle handles[MAX_HANDLES];
+static struct esx_stat open_st;
 static uint8_t last_seq;
 static uint8_t have_last;
 static uint16_t chunk_size = 2048;
@@ -170,7 +172,7 @@ void rpc_reset(void)
         handles[i].path = (char *)(W_HPATH + (uint16_t)i * 256);
     for (i = 0; i < MAX_HANDLES; ++i)
         if (handles[i].mode != H_FREE)
-            close_handle(&handles[i], 1);
+            close_handle(&handles[i], !handles[i].keep);   /* a resumable write waits for the PC to resume it */
     fs_list_reset();
     have_last = 0;
     rpc_baud_failed = 0;
@@ -252,6 +254,7 @@ uint8_t rpc_dispatch(void)
     uint16_t n, want;
     uint32_t v, t0;
     uint8_t baud_failed;
+    uint8_t oflags;
 
     if (type & MT_RESPONSE)
         return RPC_CONTINUE;      /* a late answer to an upcall we stopped waiting for */
@@ -291,7 +294,8 @@ uint8_t rpc_dispatch(void)
         out[len++] = reg_read(0x00);      /* machine id */
         *(uint32_t *)&out[len] = link_baud;   /* phase 6 trailer: current and stored rate */
         *(uint32_t *)&out[len + 4] = cfg_baud;
-        len += 8;
+        out[len + 8] = CAPS_RESUME;           /* 6f: OPEN offsets / resumable writes */
+        len += 9;
         scr_event("PC connected (HELLO)");
         break;
 
@@ -368,6 +372,12 @@ uint8_t rpc_dispatch(void)
         get_str(path_a);
         if (bad)
             break;
+        oflags = 0;                           /* 6f: optional [flags u8 (write only)] offset u32 */
+        v = 0;
+        if (type == MT_OPENWRITE && rp + 5 <= rend)
+            oflags = get_u8();
+        if (rp + 4 <= rend)
+            v = get_u32();
         i = alloc_handle();
         if (!i) {
             err = E_BUSY;
@@ -379,21 +389,36 @@ uint8_t rpc_dispatch(void)
             msg = "File is open";
             break;
         }
-        mode = (type == MT_OPENREAD) ? (ESX_MODE_R | ESX_MODE_OPEN_EXIST) : (ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
+        mode = (type == MT_OPENREAD) ? (ESX_MODE_R | ESX_MODE_OPEN_EXIST)
+             : (oflags & OW_RESUME) ? (ESX_MODE_W | ESX_MODE_OPEN_EXIST) : (ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
         h = &handles[i - 1];
         h->esx = esx_f_open(path_a, mode);
         if (h->esx == 0xFF) {
             err = fs_error();
             break;
         }
+        esx_f_fstat(h->esx, &open_st);
+        if (v) {                              /* resume: continue from the PC's last confirmed byte */
+            if (open_st.size < v) {
+                esx_f_close(h->esx);
+                err = E_BADPATH;
+                msg = "Nothing to resume";
+                break;
+            }
+            esx_f_seek(h->esx, v, ESX_SEEK_SET);
+            if (errno) {
+                esx_f_close(h->esx);
+                err = fs_error();
+                break;
+            }
+        }
+        h->keep = oflags & OW_RESUMABLE;
         h->mode = (type == MT_OPENREAD) ? H_READ : H_WRITE;
         strcpy(h->path, path_a);
         out[0] = i;
         len = 1;
         if (type == MT_OPENREAD) {
-            static struct esx_stat st;
-            esx_f_fstat(h->esx, &st);
-            *(uint32_t *)&out[1] = st.size;
+            *(uint32_t *)&out[1] = open_st.size;
             len = 5;
             show("Send ", path_a);
         } else {

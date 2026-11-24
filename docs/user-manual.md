@@ -121,9 +121,11 @@ module and cabling handle cleanly is found automatically and remembered (`baud=`
 rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). Max baud takes
 effect on the next connection or re-probe; **Chunk size** takes effect at once. Leave it at **4096** (the
 default): with smaller chunks, copies from the Next can stall at high speeds, and at 2,000,000 baud they can
-occasionally stall even at 4096 (under investigation). If a copy from the Next ever
-stalls, NXFT restarts the Wi-Fi module and reconnects by itself within about 20 seconds; start the copy
-again, and if it keeps happening set **Read delay** to 5 or 10 ms in Settings. The current rate and chunk
+occasionally stall even at 4096 (a fault in the Wi-Fi module's firmware). If a copy ever stalls, NXFT
+restarts the Wi-Fi module and reconnects by itself within about 20 seconds, and the copy **carries on from
+where it stopped**: the transfer line shows "Link lost: waiting for the Next to reconnect…" and the finished
+job lists each resume. You don't need to do anything. If the Next doesn't come back within a minute, the copy
+fails; start it again. (Resuming needs NXFT 0.9.6 or later; with an older NXFT a stall fails the copy.) The current rate and chunk
 size are shown in the connection statistics of the PC window. If the link has stepped down (for example
 after Wi-Fi interference), the **re-probe** button (circular arrows, next to the connection indicator)
 climbs the ladder again without reconnecting; it is greyed out while a transfer runs. Large transfers are best left running. You can keep using the PC while they run.

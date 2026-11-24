@@ -27,9 +27,10 @@ public sealed class TransferJob
 
     public int Id { get; }
     public JobOperation Operation { get; }
-    public IFileSystem Source { get; }
+    /// <summary>Replaced by the new connection's file system when the job resumes after a link loss.</summary>
+    public IFileSystem Source { get; internal set; }
     public IReadOnlyList<string> SourcePaths { get; }
-    public IFileSystem Destination { get; }
+    public IFileSystem Destination { get; internal set; }
     public string DestinationDir { get; }
 
     public TransferState State { get; internal set; } = TransferState.Queued;
@@ -41,6 +42,9 @@ public sealed class TransferJob
     public string CurrentItem { get; internal set; } = string.Empty;
     public double BytesPerSecond { get; internal set; }
     public string? Error { get; internal set; }
+
+    /// <summary>How many times the job carried on over a new connection after the link to the Next dropped.</summary>
+    public int Resumes { get; internal set; }
     public IReadOnlyList<string> Warnings => _warnings;
 
     public TimeSpan? Remaining => BytesPerSecond > 1 && BytesTotal > BytesDone
@@ -75,6 +79,19 @@ public sealed class TransferEngine : IAsyncDisposable
     public TransferEngine() => _worker = Task.Run(WorkerAsync);
 
     public int BufferSize { get; set; } = 16 * 1024;
+
+    /// <summary>
+    /// Called when the link to the Next drops mid-job, with the dead Next file system. Returns the file system of the
+    /// next connection, or null to give up (the job then fails as before). The token expires after <see cref="ResumeWait"/>.
+    /// Null (default) = no resume.
+    /// </summary>
+    public Func<IFileSystem, CancellationToken, Task<IFileSystem?>>? ReconnectAsync { get; set; }
+
+    /// <summary>How long a job waits for the Next to reconnect after a link loss.</summary>
+    public TimeSpan ResumeWait { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Link losses one job survives before it fails.</summary>
+    public int MaxResumes { get; set; } = 10;
 
     /// <summary>Asked for each name collision unless an "apply to all" answer is already recorded.</summary>
     public Func<ConflictInfo, Task<ConflictResolution>> ConflictResolver { get; set; } =
@@ -211,23 +228,29 @@ public sealed class TransferEngine : IAsyncDisposable
             return;
         }
 
-        var plan = new List<PlanItem>();
-        foreach (var path in job.SourcePaths)
+        // A link loss while planning starts the plan again on the new connection.
+        var plan = await WithResumeAsync(job, async () =>
         {
-            if (PathUtil.IsRoot(path))
+            var source = job.Source;
+            var items = new List<PlanItem>();
+            foreach (var path in job.SourcePaths)
             {
-                // Whole drive: copy its contents into a folder named after the drive ("Next_C" / "PC_C").
-                var folder = $"{(src.Side == Side.Next ? "Next" : "PC")}_{path[0]}";
-                plan.Add(new PlanItem(path, folder, new DirEntry(folder, FatAttributes.Directory, 0, null)));
-                await ExpandAsync(src, path, folder, plan, job, ct);
-                continue;
+                if (PathUtil.IsRoot(path))
+                {
+                    // Whole drive: copy its contents into a folder named after the drive ("Next_C" / "PC_C").
+                    var folder = $"{(source.Side == Side.Next ? "Next" : "PC")}_{path[0]}";
+                    items.Add(new PlanItem(path, folder, new DirEntry(folder, FatAttributes.Directory, 0, null)));
+                    await ExpandAsync(source, path, folder, items, job, ct);
+                    continue;
+                }
+                var entry = await source.StatAsync(path, ct) ?? throw new ProtocolException(ErrorCode.NotFound, $"Not found: {path}");
+                var name = job.Destination.SanitiseName(PathUtil.GetName(path, source.Separator));
+                items.Add(new PlanItem(path, name, entry));
+                if (entry.IsDirectory)
+                    await ExpandAsync(source, path, name, items, job, ct);
             }
-            var entry = await src.StatAsync(path, ct) ?? throw new ProtocolException(ErrorCode.NotFound, $"Not found: {path}");
-            var name = dst.SanitiseName(PathUtil.GetName(path, src.Separator));
-            plan.Add(new PlanItem(path, name, entry));
-            if (entry.IsDirectory)
-                await ExpandAsync(src, path, name, plan, job, ct);
-        }
+            return items;
+        }, ct);
 
         job.FilesTotal = plan.Count(p => !p.Entry.IsDirectory);
         job.BytesTotal = plan.Where(p => !p.Entry.IsDirectory).Sum(p => p.Entry.Size);
@@ -241,47 +264,17 @@ public sealed class TransferEngine : IAsyncDisposable
         foreach (var item in plan)
         {
             ct.ThrowIfCancellationRequested();
-            var target = CombineRelative(dst, job.DestinationDir, item.RelativePath);
             job.CurrentItem = item.RelativePath;
 
+            // Everything up to the copy itself is redone on the new connection after a link loss.
+            var target = await WithResumeAsync(job, () => PrepareItemAsync(job, item, skippedDirs, ct), ct);
             if (item.Entry.IsDirectory)
             {
-                var existing = await dst.StatAsync(target, ct);
-                if (existing is null)
-                    await dst.CreateDirectoryAsync(target, ct);
-                else if (!existing.IsDirectory)
-                    throw new ProtocolException(ErrorCode.Exists, $"A file is in the way of folder '{target}'.");
                 copied.Add(item);
                 continue;
             }
-
-            if (item.Entry.Size > dst.MaxFileSize)
-            {
-                job._warnings.Add($"Skipped '{item.RelativePath}': too large for {dst.DisplayName}.");
-                Skip(job, item, skippedDirs);
-                continue;
-            }
-
-            var existingFile = await dst.StatAsync(target, ct);
-            if (existingFile is not null)
-            {
-                if (existingFile.IsDirectory)
-                    throw new ProtocolException(ErrorCode.Exists, $"A folder is in the way of file '{target}'.");
-                var resolution = job.ConflictDefault ?? await ConflictResolver(new ConflictInfo(job, item.SourcePath, item.Entry, target, existingFile));
-                if (resolution.ApplyToAll)
-                    job.ConflictDefault = resolution;
-                switch (resolution.Choice)
-                {
-                    case ConflictChoice.Cancel:
-                        throw new OperationCanceledException();
-                    case ConflictChoice.Skip:
-                        Skip(job, item, skippedDirs);
-                        continue;
-                    case ConflictChoice.KeepBoth:
-                        target = await UniqueNameAsync(dst, target, ct);
-                        break;
-                }
-            }
+            if (target is null)
+                continue;   // skipped
 
             await progress.FileStartingAsync(item.RelativePath, ct);
             await CopyFileAsync(item, target, job, progress, ct);
@@ -292,6 +285,106 @@ public sealed class TransferEngine : IAsyncDisposable
 
         if (job.Operation == JobOperation.Move)
             await DeleteSourcesAsync(job, copied, skippedDirs, ct);
+    }
+
+    /// <summary>Creates a folder, or settles a file's target name (conflicts, size). Returns null when the file is skipped.</summary>
+    private async Task<string?> PrepareItemAsync(TransferJob job, PlanItem item, HashSet<string> skippedDirs, CancellationToken ct)
+    {
+        var dst = job.Destination;
+        var target = CombineRelative(dst, job.DestinationDir, item.RelativePath);
+
+        if (item.Entry.IsDirectory)
+        {
+            var existing = await dst.StatAsync(target, ct);
+            if (existing is null)
+                await dst.CreateDirectoryAsync(target, ct);
+            else if (!existing.IsDirectory)
+                throw new ProtocolException(ErrorCode.Exists, $"A file is in the way of folder '{target}'.");
+            return target;
+        }
+
+        if (item.Entry.Size > dst.MaxFileSize)
+        {
+            job._warnings.Add($"Skipped '{item.RelativePath}': too large for {dst.DisplayName}.");
+            Skip(job, item, skippedDirs);
+            return null;
+        }
+
+        var existingFile = await dst.StatAsync(target, ct);
+        if (existingFile is null)
+            return target;
+        if (existingFile.IsDirectory)
+            throw new ProtocolException(ErrorCode.Exists, $"A folder is in the way of file '{target}'.");
+        var resolution = job.ConflictDefault ?? await ConflictResolver(new ConflictInfo(job, item.SourcePath, item.Entry, target, existingFile));
+        if (resolution.ApplyToAll)
+            job.ConflictDefault = resolution;
+        switch (resolution.Choice)
+        {
+            case ConflictChoice.Cancel:
+                throw new OperationCanceledException();
+            case ConflictChoice.Skip:
+                Skip(job, item, skippedDirs);
+                return null;
+            case ConflictChoice.KeepBoth:
+                return await UniqueNameAsync(dst, target, ct);
+            default:
+                return target;
+        }
+    }
+
+    /// <summary>Runs a step that can be repeated from scratch, resuming on a new connection after a link loss.</summary>
+    private async Task<T> WithResumeAsync<T>(TransferJob job, Func<Task<T>> step, CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                return await step();
+            }
+            catch (LinkException)
+            {
+                if (DeadSide(job) is not { } dead || !await TryResumeAsync(job, dead, ct))
+                    throw;
+            }
+        }
+    }
+
+    /// <summary>The Next file system a link loss came from: one whose link is down, else the job's Next side.</summary>
+    private static IFileSystem? DeadSide(TransferJob job) =>
+        new[] { job.Source, job.Destination }.FirstOrDefault(fs => fs.Side == Side.Next && !fs.IsAvailable)
+        ?? new[] { job.Source, job.Destination }.FirstOrDefault(fs => fs.Side == Side.Next);
+
+    /// <summary>Waits for the Next to reconnect and swaps the new file system into the job.</summary>
+    private async Task<bool> TryResumeAsync(TransferJob job, IFileSystem dead, CancellationToken ct)
+    {
+        if (ReconnectAsync is not { } hook || job.Resumes >= MaxResumes)
+            return false;
+        var lostAt = job.BytesDone;
+        var clock = Stopwatch.StartNew();
+        var item = job.CurrentItem;
+        job.CurrentItem = "Link lost: waiting for the Next to reconnect…";
+        JobChanged?.Invoke(this, job);
+        IFileSystem? fresh = null;
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            wait.CancelAfter(ResumeWait);
+            try { fresh = await hook(dead, wait.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        }
+        job.CurrentItem = item;
+        if (fresh is null || ReferenceEquals(fresh, dead))
+        {
+            JobChanged?.Invoke(this, job);
+            return false;
+        }
+        if (ReferenceEquals(job.Source, dead))
+            job.Source = fresh;
+        if (ReferenceEquals(job.Destination, dead))
+            job.Destination = fresh;
+        job.Resumes++;
+        job._warnings.Add($"Link lost at {lostAt:N0} bytes; resumed after {clock.Elapsed.TotalSeconds:F0} s.");
+        JobChanged?.Invoke(this, job);
+        return true;
     }
 
     private static void Skip(TransferJob job, PlanItem item, HashSet<string> skippedDirs)
@@ -331,36 +424,111 @@ public sealed class TransferEngine : IAsyncDisposable
         return path;
     }
 
+    /// <summary>
+    /// Copies one file. After a link loss the side on the dead link is reopened at the last confirmed offset on the
+    /// new connection, and the other side (which never dropped) carries on, so the copy continues where it stopped.
+    /// </summary>
     private async Task CopyFileAsync(PlanItem item, string target, TransferJob job, ProgressTracker progress, CancellationToken ct)
     {
-        await using var reader = await job.Source.OpenReadAsync(item.SourcePath, ct);
-        await using var writer = await job.Destination.OpenWriteAsync(target, reader.Size, item.Entry.Modified, ct);
+        IFileReader? reader = null;
+        IFileWriter? writer = null;
+        var writerResumable = false;
         var buffer = new byte[BufferSize];
-        var expected = reader.Size;
-        long done = 0;
+        var pending = 0;          // bytes in buffer read but not yet confirmed written
+        long done = 0;            // bytes the writer confirmed
+        long expected = -1;
         try
         {
             while (true)
             {
-                ct.ThrowIfCancellationRequested();
-                var read = await reader.ReadAsync(buffer, ct);
-                if (read == 0)
+                try
+                {
+                    reader ??= done + pending == 0
+                        ? await job.Source.OpenReadAsync(item.SourcePath, ct)
+                        : await ((IResumableFileSystem)job.Source).OpenReadAsync(item.SourcePath, done + pending, ct);
+                    if (expected < 0)
+                        expected = reader.Size;
+                    if (writer is null)
+                    {
+                        if (job.Destination is IResumableFileSystem { CanResume: true } resumable)
+                        {
+                            writer = await resumable.OpenWriteAsync(target, expected, item.Entry.Modified, done == 0 ? null : done, ct);
+                            writerResumable = true;
+                        }
+                        else
+                            writer = await job.Destination.OpenWriteAsync(target, expected, item.Entry.Modified, ct);
+                    }
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (pending == 0)
+                        {
+                            pending = await reader.ReadAsync(buffer, ct);
+                            if (pending == 0)
+                                break;
+                        }
+                        await writer.WriteAsync(buffer.AsMemory(0, pending), ct);
+                        var n = pending;
+                        done += n;
+                        pending = 0;
+                        await progress.BytesAsync(n, ct);
+                    }
+                    if (done != expected)
+                        job._warnings.Add($"'{item.RelativePath}': size changed during copy ({expected} → {done} bytes).");
+                    await writer.CommitAsync(ct);
                     break;
-                await writer.WriteAsync(buffer.AsMemory(0, read), ct);
-                done += read;
-                await progress.BytesAsync(read, ct);
+                }
+                catch (LinkException)
+                {
+                    if (DeadSide(job) is not { } dead)
+                        throw;
+                    var readerDead = ReferenceEquals(job.Source, dead);
+                    var writerDead = ReferenceEquals(job.Destination, dead);
+                    // Only a Next that can seek / keep a partial file can continue mid-file.
+                    if (readerDead && done + pending > 0 && job.Source is not IResumableFileSystem { CanResume: true })
+                        throw;
+                    if (writerDead && done > 0 && !writerResumable)
+                        throw;
+                    if (!await TryResumeAsync(job, dead, ct))
+                    {
+                        if (writerDead && writerResumable)
+                            job._warnings.Add($"A partial copy may be left on the Next: {target}");
+                        throw;
+                    }
+                    if (readerDead)
+                    {
+                        await DisposeQuietlyAsync(reader);
+                        reader = null;
+                    }
+                    if (writerDead)
+                    {
+                        await DisposeQuietlyAsync(writer);   // the dead link turns its abort into a no-op
+                        writer = null;
+                    }
+                }
             }
-            if (done != expected)
-                job._warnings.Add($"'{item.RelativePath}': size changed during copy ({expected} → {done} bytes).");
-            await writer.CommitAsync(ct);
         }
         catch
         {
-            await writer.AbortAsync();
+            if (writer is not null)
+                await writer.AbortAsync();
             throw;
+        }
+        finally
+        {
+            await DisposeQuietlyAsync(reader);
+            await DisposeQuietlyAsync(writer);
         }
         // Keep byte totals honest if the file size differed from the listing.
         job.BytesTotal += done - item.Entry.Size;
+    }
+
+    private static async Task DisposeQuietlyAsync(IAsyncDisposable? d)
+    {
+        if (d is null)
+            return;
+        try { await d.DisposeAsync(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 
     private async Task RenameMoveAsync(TransferJob job, CancellationToken ct)
@@ -405,21 +573,31 @@ public sealed class TransferEngine : IAsyncDisposable
 
     private async Task DeleteSourcesAsync(TransferJob job, List<PlanItem> copied, HashSet<string> skippedDirs, CancellationToken ct)
     {
-        var src = job.Source;
         foreach (var item in copied.Where(i => !i.Entry.IsDirectory))
         {
             ct.ThrowIfCancellationRequested();
-            await src.DeleteFileAsync(item.SourcePath, ct);
+            // After a link loss the delete is repeated; if it had already happened, the file is simply gone.
+            await WithResumeAsync(job, async () =>
+            {
+                try { await job.Source.DeleteFileAsync(item.SourcePath, ct); }
+                catch (ProtocolException ex) when (ex.Code == ErrorCode.NotFound) { }
+                return true;
+            }, ct);
         }
         foreach (var item in copied.Where(i => i.Entry.IsDirectory && !PathUtil.IsRoot(i.SourcePath)).Reverse())
         {
             if (skippedDirs.Contains(item.SourcePath))
                 continue;
-            try { await src.DeleteDirectoryAsync(item.SourcePath, ct); }
-            catch (ProtocolException ex) when (ex.Code == ErrorCode.NotEmpty)
+            await WithResumeAsync(job, async () =>
             {
-                job._warnings.Add($"Kept '{item.SourcePath}': not empty.");
-            }
+                try { await job.Source.DeleteDirectoryAsync(item.SourcePath, ct); }
+                catch (ProtocolException ex) when (ex.Code == ErrorCode.NotEmpty)
+                {
+                    job._warnings.Add($"Kept '{item.SourcePath}': not empty.");
+                }
+                catch (ProtocolException ex) when (ex.Code == ErrorCode.NotFound) { }   // already gone (repeated after a link loss)
+                return true;
+            }, ct);
         }
     }
 

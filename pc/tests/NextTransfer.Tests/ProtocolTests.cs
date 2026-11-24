@@ -229,4 +229,39 @@ public class MessageTests
         Assert.Equal(new byte[] { 3, 0x00, 0x10, 20 }, Messages.EncodeRead(3, 4096, 20));
         Assert.Equal(((byte)3, (ushort)4096), Messages.DecodeRead(Messages.EncodeRead(3, 4096, 20)));
     }
+
+    [Fact]
+    public void HelloResponse_Caps_FollowTheBaudPair_AndAreOptional()
+    {
+        var withBaud = new HelloResponse(1, 4096, 4352, "NXFT 0.9.5", "3.03.03", 10, 115200, 2000000);
+        Assert.False(Messages.DecodeHelloResponse(Messages.EncodeHelloResponse(withBaud)).SupportsResume);
+
+        var withCaps = withBaud with { Caps = NextCaps.Resume };
+        var wire = Messages.EncodeHelloResponse(withCaps);
+        Assert.Equal(Messages.EncodeHelloResponse(withBaud).Length + 1, wire.Length);
+        var decoded = Messages.DecodeHelloResponse(wire);
+        Assert.Equal(withCaps, decoded);
+        Assert.True(decoded.SupportsResume);
+    }
+
+    [Fact]
+    public void OpenRead_Offset_IsOptional()
+    {
+        Assert.Equal(("D:/a.bin", 0u), Messages.DecodeOpenRead(Messages.EncodePath("D:/a.bin")));
+        Assert.Equal(Messages.EncodePath("D:/a.bin"), Messages.EncodeOpenRead("D:/a.bin"));
+        Assert.Equal(("D:/a.bin", 413696u), Messages.DecodeOpenRead(Messages.EncodeOpenRead("D:/a.bin", 413696)));
+    }
+
+    [Fact]
+    public void OpenWrite_FlagsAndOffset_AreOptional()
+    {
+        var plain = new OpenWriteRequest(1000, null, "C:/x.bin");
+        var plainWire = Messages.EncodeOpenWrite(plain);
+        Assert.Equal(plain, Messages.DecodeOpenWrite(plainWire));
+
+        var resume = plain with { Flags = OpenWriteFlags.Resumable | OpenWriteFlags.Resume, Offset = 65536 };
+        var wire = Messages.EncodeOpenWrite(resume);
+        Assert.Equal(plainWire.Length + 5, wire.Length);
+        Assert.Equal(resume, Messages.DecodeOpenWrite(wire));
+    }
 }

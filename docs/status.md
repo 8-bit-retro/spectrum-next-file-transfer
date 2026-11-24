@@ -11,7 +11,7 @@ Last updated: 2026-11-24 (`NXFT.NEX 0.9.4` built, **not yet on hardware**; phase
 | 3 | WPF app against the simulator | **Done** — core flows verified live; checklist below for the rest |
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
-| 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation, `NXFT.NEX 0.9.4` built, hardware run pending (8 KiB chunks deferred) |
+| 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation (ESP firmware; baud switch is a trigger), hang fixed; 6f: resume after link loss, `NXFT.NEX 0.9.6`, hardware 20/20 verified with resumes (8 KiB chunks deferred) |
 | 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | Not started |
 
 ## Decisions and findings (beyond docs/plan.md)
@@ -429,17 +429,81 @@ runtime-async chains, so dumps were no help. The bench watchdog now dumps and ex
 old link. `NextLink` now takes/releases the gate through `EnterAsync`/`Leave`, which turn a disposed gate into
 `LinkException("Link is down.")` (and ignore a disposed Release). PC 67/67; app and bench build.
 
+**Trigger separation (0.9.5 default `sleep=2`, issue 5, 2 Mbaud, chunk 4096, settle 5, 2 × 8 runs):** bench
+`--reswitch` drops to 115200 and back on the *same* TCP connection before each run; every run/stall now logs its age
+since connect and since the last switch. Each reconnect also switches baud (the server switches before `Connected`),
+so "new connection without a switch" cannot be tested at 2 Mbaud.
+
+| Run started after | Passed | Stall onset (s after last switch) |
+|---|---|---|
+| baud re-switch on an established connection (A) | **0/3** | 38.9, 18.0, 26.0 |
+| reconnect after a stall (new TCP + switch, A and B) | 4/7 | 21.8, 34.0, 26.6 |
+| previous run passed, no switch (B) | 3/5 | 80.1, 104.7 |
+
+- **A baud switch alone is enough** to bring on the early fragile window — no new TCP connection needed. Stalls
+  after a switch fall 18–39 s after it. Small samples; the background stalls (80 s, 105 s) were more frequent this
+  session than in earlier ones (≈ 1 per 2 MB).
+- Practical consequences: never re-switch baud mid-session (the app only switches on connect, already the case);
+  holding off bulk data for ~40 s after a switch would avoid the early window but still leaves the background rate,
+  so resume-after-loss is still needed.
+
+**Prior art:** ZXNextRemote 1.16 (jclauzel, itch.io; NextSync-based Next file tool over the ESP) reports the same:
+"During long or busy transfer sessions the ESP Wi-Fi link can occasionally drop"; "files over 10 MB may not transfer
+reliably". Its answer is also to wait for the reconnect and resume (at the file, not the byte). It lists hardware flow
+control on issue 5 as "pending validation" (we found it ignored). Forum question posted 2026-11-24:
+`docs/forum-esp-stall.md`.
+
+## Phase 6f — Resume after link loss (2026-11-24, `NXFT.NEX` 0.9.6)
+
+- Protocol: HELLO `caps` byte (bit 0 resume) after the baud pair; OPEN_READ `[offset u32]`; OPEN_WRITE
+  `[flags u8, offset u32]` (resumable = keep the partial file on link loss; resume = open existing + seek). See
+  protocol.md and architecture.md §3.5.
+- PC: `IResumableFileSystem`, `TransferEngine.ReconnectAsync` / `ResumeWait` 60 s / `MaxResumes` 10,
+  `TransferJob.Resumes`, `NextServer.WaitForReconnectAsync`; the app and bench use it. Bench: `--direction up`
+  (CRC-32 check on the Next), resume count per run, watchdog now `ResumeWait` + 30 s.
+- Simulator: `DropLinkAfterBytes`, `ReconnectDelay`, `NoResumeSupport`. Tests 76/76 (6 new resume tests, 3 protocol).
+- Next 0.9.6: `__code_l_xcc_size` 0. **Start-up crash found and fixed:** the first 0.9.6 build (BSS end 0xFD72)
+  flashed white and returned to the Browser. Cause: z88dk's default `CLIB_MALLOC_HEAP_SIZE=-1` places a heap
+  between BSS end and SP, and the CRT jumps to `__Exit` when `BSS_END + 512 + 15 > SP` (0xFF58), i.e. BSS must end
+  by 0xFD49. 0.9.5 (0xFC57) fitted; 0.9.6 and a 0.9.5 build padded by 300 B (0xFD9C) did not. NXFT never calls
+  malloc, so `build.ps1` now passes `-pragma-define:CLIB_MALLOC_HEAP_SIZE=0` and fails the build if
+  `__code_l_xcc_size` ≠ 0 or the stack room (0xFF58 − BSS end) is under 400 B. 0.9.6 now: BSS end 0xFD4F, 521 B.
+- Bench fix: `--expect` is now made absolute with `Path.GetFullPath`. Given with `/`, the engine (which splits local
+  paths on `\`) took the whole path as the file name and recreated it as folders under the Next's `--dst`.
+
+**Hardware results (issue 5, 2 Mbaud, chunk 4096, settle 5, 1 MiB random):**
+
+| Direction | Completed + verified | Resumes per run | Time per run | Notes |
+|---|---|---|---|---|
+| Next→PC (SHA-256) | 10/10 | 0,0,0 in 3 runs; 1–4 in 7 (19 total) | 19–22 s clean, up to 134 s | reconnect gap 1–13 s |
+| PC→Next (CRC-32 on the Next) | 10/10 | exactly 1 every run, always at 0 B | 44–51 s | one stall ~0–3 s into each job |
+
+- Resume works in both directions: no failed job, no corrupt file.
+- **Stall rate is higher than in 6e** (~2/MiB Next→PC, vs one per 2–5 MB). Each resume is an ESP reset + baud
+  switch, which reopens the fragile window after a switch (6e): recovery breeds the next stall.
+- **Upload stalls are systematic:** every PC→Next job stalled once before the first write was confirmed, then
+  ran the full 1 MiB clean. The preceding step was the bench's CRC-32 request (the Next's C CRC-32 takes ~75 s
+  per MiB, with the link idle) then 5 s settle. Unexplained; worth a trace of the first requests of a job.
+- Same drop offsets in two Next→PC runs (888,832 and 929,792 B in runs 7 and 10). Possibly chance; watch for it.
+
 **Next steps:**
-1. PC resume after link loss: reopen and continue from the last confirmed offset (Next→PC and PC→Next), so a stall
-   costs ~20 s instead of the copy. Consider holding off bulk data for a few seconds after a (re)connect.
-2. Optional: separate the triggers (new TCP connection vs baud switch on an established connection).
-3. Repeat on issue 4 and issue 2.
+1. Trace the first requests of an upload job to find the systematic 0-byte stall.
+2. Reduce stalls after a resume: e.g. settle after a reconnect, or reconnect at a lower baud and step up later.
+3. Trim the Next code (stack margin 521 B).
+4. Optional: 115200 with no baud switch at all (does the stall happen without any switch?).
+5. Repeat on issue 4 and issue 2.
 
 **Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
 and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better
 and minimise losses". Needs: RX frame in its own 8K page (8199 B > the work page's room beside 3.8 KB of path buffers),
 `MaxPayload` / `MaxChunkSize` raised on both sides, `tx_frame` (ULA area, ends 0x5306) also too small for 8 KiB READ
 replies. Other options considered and not taken: newer ESP AT firmware; ESP normal mode (`AT+CIPSEND=<len>`).
+
+**Nexus 1.7 analysis (2026-11-24, side session):** see [nexus-analysis.md](nexus-analysis.md). Nexus uses only
+ESP normal mode at ≤ 115200 and picks its baud from measured SD write latency. Its leading idea for NXFT is to
+reconsider normal mode, starting with a bench test of Next→PC READ replies via `AT+CIPSEND` at 2 Mbaud. Other
+ideas: time SD operations on the Next (CTC3) into PERF; a 2064-space flush before `AT`; wait for `WIFI GOT IP`
+after an ESP reset; step the speed back up after idle.
 
 ## Environment notes
 

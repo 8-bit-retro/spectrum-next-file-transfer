@@ -30,6 +30,21 @@ public interface IFileSystem
     string SanitiseName(string name);
 }
 
+/// <summary>
+/// A file system reached over a link that can drop (the Next). When <see cref="CanResume"/>, a copy interrupted by a
+/// link loss can reopen its file at an offset on the next connection instead of starting again (phase 6f).
+/// </summary>
+public interface IResumableFileSystem : IFileSystem
+{
+    bool CanResume { get; }
+
+    Task<IFileReader> OpenReadAsync(string path, long offset, CancellationToken ct = default);
+
+    /// <param name="resumeAt">Null: create (or truncate) the file, keeping the partial file if the link drops.
+    /// Otherwise continue the kept partial file from this offset.</param>
+    Task<IFileWriter> OpenWriteAsync(string path, long size, DateTime? modified, long? resumeAt, CancellationToken ct = default);
+}
+
 public interface IFileReader : IAsyncDisposable
 {
     long Size { get; }
