@@ -14,13 +14,32 @@ public sealed class LocalFileSystem : IChecksumFileSystem
     public bool IsAvailable => true;
     public long MaxFileSize => long.MaxValue;
 
-    public Task<IReadOnlyList<DriveRecord>> GetDrivesAsync(CancellationToken ct = default) => Task.Run(() =>
+    /// <summary>How long a drive may take to answer before it is left out of the list. A disconnected network
+    /// mapping can take ~20 s to report "not ready", longer than the Next waits for an upcall reply (10 s).</summary>
+    public static TimeSpan DriveProbeTimeout { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Lists the ready drives. Each drive is probed in parallel; one that has not answered within
+    /// <see cref="DriveProbeTimeout"/> is treated as not ready (its probe finishes in the background).</summary>
+    public async Task<IReadOnlyList<DriveRecord>> GetDrivesAsync(CancellationToken ct = default)
     {
-        var drives = new List<DriveRecord>();
-        foreach (var d in DriveInfo.GetDrives())
+        var probes = DriveInfo.GetDrives().Select(d => Task.Run(() => Probe(d), ct)).ToList();
+        try
+        {
+            await Task.WhenAll(probes).WaitAsync(DriveProbeTimeout, ct);
+        }
+        catch (TimeoutException)
+        {
+            // Slow drives are left out below.
+        }
+        return probes.Where(p => p.IsCompletedSuccessfully && p.Result is not null).Select(p => p.Result!).ToList();
+    }
+
+    private static DriveRecord? Probe(DriveInfo d)
+    {
+        try
         {
             if (!d.IsReady)
-                continue;
+                return null;
             var flags = d.DriveType switch
             {
                 DriveType.Removable => DriveFlags.Removable,
@@ -30,10 +49,13 @@ public sealed class LocalFileSystem : IChecksumFileSystem
             };
             string label;
             try { label = d.VolumeLabel; } catch (IOException) { label = string.Empty; }
-            drives.Add(new DriveRecord(d.Name[0], flags, ToKiB(d.TotalSize), ToKiB(d.AvailableFreeSpace), label));
+            return new DriveRecord(d.Name[0], flags, ToKiB(d.TotalSize), ToKiB(d.AvailableFreeSpace), label);
         }
-        return (IReadOnlyList<DriveRecord>)drives;
-    }, ct);
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;   // went away or became unreadable between IsReady and the size queries
+        }
+    }
 
     private static uint ToKiB(long bytes) => (uint)Math.Min(bytes / 1024, uint.MaxValue);
 

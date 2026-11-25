@@ -163,7 +163,9 @@ value takes effect at the next connect or baud switch; `esp_init` shows the ESP'
 
 ### 3.3.1 Changing baud
 
-After HELLO the PC climbs the ladder (stored rate first, then upwards, capped by *Max baud*). Each step is
+After HELLO the PC climbs the ladder (stored rate first, then upwards, capped by *Max baud*, default **460800**:
+ESP AT 1.2 stalls often enough at 2 Mbaud that 460800 is faster in sustained use; `AppSettings` lowers a stored
+2 Mbaud once, via `SettingsVersion` 1). Each step is
 `SET_BAUD` → the Next leaves transparent mode, retunes the ESP with `AT+UART_CUR` using the rate its divider
 really produces, re-enters transparent mode → the PC waits 3 s and verifies with a 4 KiB `ECHO`. TCP decouples
 the two UARTs, so an `ECHO` alone cannot prove the Next switched: if the switch failed on the Next side it answers
@@ -182,6 +184,11 @@ leaves the link idle, and the Next's X key is a `CANCEL` upcall); the Next may a
 instead of `PONG`. This is how the Next
 browses the PC (`PC_LIST`), starts copies (`JOB`) and manipulates PC files. Only one upcall is pending
 at a time.
+
+The PC answers an upcall while holding the link, and the Next drops the link after 10 s of silence, so every
+upcall handler must finish well inside 10 s. `PC_DRIVES` probes the drives in parallel and leaves out any that
+has not answered within 1.5 s (`LocalFileSystem.DriveProbeTimeout`): a disconnected network mapping takes ~21 s
+to report "not ready" and used to cost a link loss after every job.
 
 ### 3.5 A transfer, end to end
 

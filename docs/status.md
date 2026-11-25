@@ -12,7 +12,7 @@ Last updated: 2026-11-24 late evening (**phase 7 in progress**: `NXFT.NEX 0.9.7`
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation (ESP firmware; baud switch is a trigger), hang fixed; 6f: resume after link loss, `NXFT.NEX 0.9.6`, hardware 20/20 verified with resumes (8 KiB chunks deferred) |
-| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | **Built** (`NXFT.NEX 0.9.7`), PC 89/89; hardware and manual drag checks pending (see Phase 7) |
+| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | **Built** (`NXFT.NEX 0.9.7`), PC 89/89; hardware and manual drag checks pending (see Phase 7); 2026-11-25: default Max baud 460800 (bench), `PC_DRIVES` link-loss fix |
 
 Phase 6 **closed 2026-11-24**: stall traced to the ESP's transparent-mode flush (see 6f); resume is the fix in use.
 
@@ -563,7 +563,7 @@ hash/CRC: 18/18 up, 30/30 down); throughput is 46–52 KB/s clean, lower when th
    ESP normal mode for Next→PC replies (see the note below).
 2. Reduce stalls after a resume: e.g. settle after a reconnect, or reconnect at a lower baud and step up later.
 3. Trim the Next code (stack margin 521 B).
-4. Optional: 115200 with no baud switch at all (does the stall happen without any switch?).
+4. ~~Optional: 115200 with no baud switch at all~~ (done 2026-11-25: no ESP stall in 20 MiB; see "Baud comparison").
 5. Repeat on issue 4 and issue 2.
 
 **Last attempt: nudge + no step-down (2026-11-24, `N10.log`; bench `--nudge 150 --no-stepdown --quick-retry 1000`):
@@ -658,6 +658,40 @@ and bench). Test: simulator drops the link > 10 times in one job; it should comp
 
 **Pending:** the resume-limit decision; drag steps 6 (retry) to 10; one transfer from the published exe. All phase 7
 work so far is committed on `feature/phase7-polish`.
+
+### Baud comparison and drive-list fix (2026-11-25, issue 5, NXFT 0.9.7)
+
+Prompted by forum replies (forum-esp-stall.md): Simon Goodwin advised ≤ 460800. Bench: Next→PC, new 1 MiB random
+`D:/NXFT/bench1m.bin` (SHA-256 `51d302b9…`; PC copy in the session scratchpad), chunk 4096, settle 5, `--trace 8`,
+10 runs per rate. Session B1 ran 115200 → 460800 → 2 Mbaud; B2 (after the fix below) ran 2 Mbaud → 460800 → 115200.
+
+**Bug found: `PC_DRIVES` killed the link after every job.** The Next asks for the PC's drives (`PcDrives` upcall)
+after a job; `LocalFileSystem.GetDrivesAsync` checked `IsReady` drive by drive, and a disconnected network mapping
+(`M:`) took **21 s** to report "not ready". The PC holds the link while it answers, the Next drops it after 10 s of
+silence, so the next job's first request failed and resumed at 0 B (~13 s lost). In B1 this hit every run at 115200
+and 460800 and some at 2 Mbaud. It very likely explains the "systematic" 0-byte upload stalls of 6f (session-dependent
+because it depends on the network mapping's state) and affects the app whenever the Next's PC pane lists drives.
+Fix: drives are probed in parallel and any drive that has not answered within 1.5 s (`DriveProbeTimeout`) is
+left out. B2: no 0-byte losses (16 `PcDrives` upcalls answered).
+
+**ESP stalls mid-transfer** (0-byte losses excluded; all 60 runs hash OK):
+
+| Rate | B1 | B2 | Clean KB/s | Mean KB/s incl. stalls (B1 / B2) |
+|---|---|---|---|---|
+| 115200 | 0 stalls / 10 MiB | 0 / 10 MiB | 9.1–9.4 | 9.1 / 9.2 |
+| 460800 | 0 / 9 MiB (run 1 failed at link set-up) | 1 / 10 MiB (run 1, 745 KB, ~50 s after the switch down from 2 Mbaud) | 23.6–26.7 | ≈ 23 (corrected for the bug) / 24.7 |
+| 2 Mbaud | 15 / 9 MiB (run 1 failed at link set-up) | 10 / 10 MiB, 5 runs clean | 47.8–52.6 | ≈ 15 / 31.2 |
+
+- **The stall rate depends on the rate:** 1 stall in 39 MiB at ≤ 460800 against 25 in 19 MiB at 2 Mbaud, whichever
+  order the sets run in. 115200 with no baud switch at all: never stalled. At 2 Mbaud a stall is often followed by
+  another ~37 KB after the resume (the window after a switch, 6e).
+- In sustained use 460800 beat 2 Mbaud in B1 (≈ 23 vs ≈ 15 KB/s) and lost in B2 (24.7 vs 31.2); 2 Mbaud varies a lot
+  between sessions, 460800 does not, and each 2 Mbaud stall costs 8–20 s.
+- **Decision (user, 2026-11-25): default Max baud 460800.** `AppSettings.DefaultMaxBaud`; `SettingsVersion` 1 lowers
+  a stored 2 Mbaud once (existing installs had the old default stored); 2 Mbaud stays selectable. Also reduces stall
+  recovery to a rare event, which matters more for large folders (`MaxResumes`, step 6 above).
+- Tests 89/89. Logs: `U0.log`, `B1.log`, `B2.log` (session scratchpad).
+- Not yet done: PC→Next at 460800; issue 4 / issue 2 boards; the app run with the new default.
 
 ## Environment notes
 

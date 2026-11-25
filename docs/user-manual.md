@@ -116,21 +116,22 @@ Mouse support on the Next is **(planned)**.
 
 At the Wi-Fi module's standard speed (115,200 baud) the link moves about **9 KB per second**. From
 version 0.7 NXFT raises the speed by itself when you connect (the PC app log shows *Negotiating link
-speed…* and the rate it settled on, up to 2,000,000 baud) and steps down again if the link becomes
-unreliable. Measured on a real Next:
+speed…* and the rate it settled on, up to **Max baud**, 460,800 by default) and steps down again if the
+link becomes unreliable. Measured on a real Next (Next→PC):
 
-| Size | 115,200 baud | 2,000,000 baud (PC→Next / Next→PC) |
-|---|---|---|
-| 100 KB | 11 seconds | 3 / 2 seconds |
-| 1 MB | 2 minutes | 27 / 20 seconds |
-| 10 MB | 20 minutes | 4½ / 3½ minutes |
+| Size | 115,200 baud | 460,800 baud (default) | 2,000,000 baud: clean / typical with stalls |
+|---|---|---|---|
+| 100 KB | 11 seconds | 4 seconds | 2 seconds / varies |
+| 1 MB | 2 minutes | 45 seconds | 20 seconds / about 70 seconds |
+| 10 MB | 20 minutes | 7½ minutes | 3½ / about 12 minutes |
 
-At the standard speed this is a limit of the Next's Wi-Fi module, not your network. The fastest rate the
-module and cabling handle cleanly is found automatically and remembered (`baud=` in `NXFT.CFG`); if a high
-rate misbehaves, lower **Max baud** in the PC app's Settings (115200 turns the speed-up off). Max baud takes
-effect on the next connection or re-probe; **Chunk size** takes effect at once. Leave it at **4096** (the
+At the standard speed this is a limit of the Next's Wi-Fi module, not your network. 2,000,000 baud is twice as
+fast as 460,800 when it runs cleanly, but the Wi-Fi module's firmware (ESP AT 1.2) stalls often at that rate, and
+each stall costs a reconnect; on average 460,800 finishes sooner. You can still choose 2,000,000 in the PC app's
+Settings (**Max baud**); 115200 turns the speed-up off. The rate is remembered (`baud=` in `NXFT.CFG`). Max baud
+takes effect on the next connection or re-probe; **Chunk size** takes effect at once. Leave it at **4096** (the
 default): with smaller chunks, copies from the Next can stall at high speeds, and at 2,000,000 baud they can
-occasionally stall even at 4096 (a fault in the Wi-Fi module's firmware). If a copy ever stalls, NXFT
+stall even at 4096. If a copy ever stalls, NXFT
 restarts the Wi-Fi module and reconnects by itself within about 20 seconds, and the copy **carries on from
 where it stopped**: the transfer line shows "Link lost: waiting for the Next to reconnect…" and the finished
 job lists each resume. You don't need to do anything. If the Next doesn't come back within a minute, the copy
