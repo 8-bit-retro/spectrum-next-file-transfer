@@ -691,7 +691,8 @@ left out. B2: no 0-byte losses (16 `PcDrives` upcalls answered).
   a stored 2 Mbaud once (existing installs had the old default stored); 2 Mbaud stays selectable. Also reduces stall
   recovery to a rare event, which matters more for large folders (`MaxResumes`, step 6 above).
 - Tests 89/89. Logs: `U0.log`, `B1.log`, `B2.log` (session scratchpad).
-- Not yet done: PC→Next at 460800; issue 4 / issue 2 boards; the app run with the new default.
+- **PC→Next at 460800 (`U2.log`): 10/10 completed, CRC-32 OK on the Next, 0 resumes**, 21.6–23.6 KB/s.
+- Not yet done: issue 4 / issue 2 boards; the app run with the new default.
 
 ## Environment notes
 
