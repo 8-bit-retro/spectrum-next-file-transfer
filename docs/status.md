@@ -692,7 +692,9 @@ left out. B2: no 0-byte losses (16 `PcDrives` upcalls answered).
   recovery to a rare event, which matters more for large folders (`MaxResumes`, step 6 above).
 - Tests 89/89. Logs: `U0.log`, `B1.log`, `B2.log` (session scratchpad).
 - **PC→Next at 460800 (`U2.log`): 10/10 completed, CRC-32 OK on the Next, 0 resumes**, 21.6–23.6 KB/s.
-- Not yet done: issue 4 / issue 2 boards; the app run with the new default.
+- **WPF app (Debug):** the user's stored `MaxBaud` 2000000 was migrated to 460800 (`SettingsVersion` 1); negotiated
+  460,800 at once; `D:/NXFT/bench1m.bin` → `C:\Temp\NXFT-test` in 39.8 s = 25.7 KB/s, 0 resumes, SHA-256 OK.
+- Not yet done: issue 4 / issue 2 boards.
 
 ## Environment notes
 
