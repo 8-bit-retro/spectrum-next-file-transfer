@@ -656,7 +656,8 @@ single-file exe. Next mouse deferred again.
   stayed up. So the Cancel button does respond to the mouse during the OLE drag loop.
 - Step 9 **pass**: `D:/NXFT/rand1m.bin` dragged Next pane → PC pane (`C:\Temp\NXFT-drag9`): an ordinary job straight
   to the target (not staged), 38.6 s = 26.5 KB/s, SHA-256 `fd3567e8…` OK; the usual progress on both sides.
-- Step 10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
+- Step 10 **pass**: `C:\Temp\NXFT-drag9\rand1m.bin` dragged PC pane → Explorer (`C:\Temp\NXFT-drag10`): Explorer
+  moved it (same volume), the PC pane refreshed by itself, SHA-256 OK. **All manual drag checks done.** (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
   Explorer drag).
 
 **Resume limit (approved and done 2026-11-30):** `MaxResumes` now counts only consecutive resumes *without
@@ -665,7 +666,7 @@ the warnings are unchanged. Affects app and bench. Tests: `Resume_StopsAfterMaxR
 100 000/100 001/100 002 sim bytes, no reply between) and `Resume_ManySpacedDrops_ExceedingMaxResumes_Complete`
 (12 drops, completes). PC **90/90**.
 
-**Pending:** drag steps 6 (retry) to 10; one transfer from the published exe.
+**Pending:** one transfer from the published exe.
 
 ### Baud comparison and drive-list fix (2026-11-25, issue 5, NXFT 0.9.7)
 
