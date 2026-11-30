@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-30 (**phase 7 in progress**: `NXFT.NEX 0.9.7` on the Next, verify passed on hardware, default baud 460800, resume limit now counts only resumes without progress; drag steps 6–10 and published-exe run left). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-30 (**phase 7 done**: `NXFT.NEX 0.9.7` on the Next; verify, all drag checks and a published-exe transfer passed on hardware; default baud 460800; resume limit counts only resumes without progress). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -12,7 +12,7 @@ Last updated: 2026-11-30 (**phase 7 in progress**: `NXFT.NEX 0.9.7` on the Next,
 | 4 | Next comms: z88dk toolchain, UART, ESP AT, discovery, transparent link, RPC executor | **Done** on real hardware — throughput below target (see open items) |
 | 5 | Next UI: dual pane, PC browsing via upcalls, JOB submission, progress | **Done** on real hardware (18-step test passed); 52/52 tests |
 | 6 | Baud probing ladder, auto step-down, chunk tuning | **Done** — 6a done, checkpoint 1 passed; 6b/6c done (`NXFT.NEX 0.8`), checkpoint 2a passed: **2 Mbaud, 38–50 KB/s**; 6d done (`NXFT.NEX 0.9.3`): chunk 4096 default, ESP stall found and worked round; 6e (2026-11-24): stall investigation (ESP firmware; baud switch is a trigger), hang fixed; 6f: resume after link loss, `NXFT.NEX 0.9.6`, hardware 20/20 verified with resumes (8 KiB chunks deferred) |
-| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | **Built** (`NXFT.NEX 0.9.7`), PC 89/89; hardware and manual drag checks pending (see Phase 7); 2026-11-25: default Max baud 460800 (bench), `PC_DRIVES` link-loss fix |
+| 7 | Drag out to Windows Explorer, CRC-32 verify, single-file publish | **Done** 2026-11-30 (`NXFT.NEX 0.9.7`), PC 90/90; hardware verify, drag steps 5–10 and published exe passed; default Max baud 460800, `PC_DRIVES` link-loss fix, resume limit without progress |
 
 Phase 6 **closed 2026-11-24**: stall traced to the ESP's transparent-mode flush (see 6f); resume is the fix in use.
 
@@ -666,7 +666,10 @@ the warnings are unchanged. Affects app and bench. Tests: `Resume_StopsAfterMaxR
 100 000/100 001/100 002 sim bytes, no reply between) and `Resume_ManySpacedDrops_ExceedingMaxResumes_Complete`
 (12 drops, completes). PC **90/90**.
 
-**Pending:** one transfer from the published exe.
+**Published exe (2026-11-30):** `pc/publish.ps1` (expected `NETSDK1244` warning about
+`IncludeAllContentForSelfExtract`), copied to `C:\Temp\NXFT-publish\NextTransfer.exe` (67 701 683 B) and run instead
+of the Debug app: listened on TCP 2350, Next reconnected, `D:/NXFT/bench1m.bin` → `C:\Temp\NXFT-pubtest` in 37.7 s =
+27.2 KB/s at 460800, SHA-256 `51d302b9…` OK. **Phase 7 closed.**
 
 ### Baud comparison and drive-list fix (2026-11-25, issue 5, NXFT 0.9.7)
 
