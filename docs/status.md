@@ -649,6 +649,8 @@ single-file exe. Next mouse deferred again.
   after each reconnect; 3.5 MB arrived in 368 s, then the 11th loss failed the job ("Link is down",
   `MaxResumes` = 10 per job). The PC showed "Could not copy from the Next: Link is down" and the progress window
   closed by itself; the drop was cancelled.
+- Step 6 **retry pass (2026-11-30, 460800, resume-limit change)**: `D:/NXFT` (10 files, 5 409 280 B) → `C:\Temp\NXFT-drag`
+  in 199.8 s = 26.4 KB/s, **0 link losses**; sizes match, `bench1m.bin` and `rand1m.bin` SHA-256 match.
 - Steps 7–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
   Explorer drag).
 
