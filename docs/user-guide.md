@@ -145,7 +145,7 @@ You are connected. Leave both apps running while you work.
 
 ### Finishing a session
 
-- **On the Next:** press **BREAK** (hold **CAPS SHIFT** and press **SPACE**), then press **Y** to confirm.
+- **On the Next:** press **BREAK**, then press **Y** to confirm.
 - **On the PC:** close the window, or press **F10**.
 
 ---
