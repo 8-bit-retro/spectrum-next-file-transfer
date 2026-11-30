@@ -1,6 +1,8 @@
 # Status and handover
 
-Last updated: 2026-11-30 (**phase 7 done**: `NXFT.NEX 0.9.7` on the Next; verify, all drag checks and a published-exe transfer passed on hardware; default baud 460800; resume limit counts only resumes without progress). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-30 (**phase 7 done**: `NXFT.NEX 0.9.7` on the Next; verify, all drag checks and a published-exe transfer passed on hardware; default baud 460800; resume limit counts only resumes without progress). `main` holds phases 1–7 (PR #1, merged 2026-11-30, `f891618`); GitHub default. The feature branches named in
+the phase headings below were deleted after the merge; each tip is kept as an annotated tag (`phase1-done`,
+`phase4-done` … `phase7-done`). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
