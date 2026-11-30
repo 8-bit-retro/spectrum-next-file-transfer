@@ -654,7 +654,9 @@ single-file exe. Next mouse deferred again.
 - Steps 7 (Esc) and 8 (mouse click on Cancel) **pass**: `D:/NXFT/rand1m.bin` → Explorer, cancelled after 10–14 s
   (jobs 2/3 "Cancelled" at 380 928 / 286 720 B); nothing dropped, the staging folders were removed at once, link
   stayed up. So the Cancel button does respond to the mouse during the OLE drag loop.
-- Steps 9–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
+- Step 9 **pass**: `D:/NXFT/rand1m.bin` dragged Next pane → PC pane (`C:\Temp\NXFT-drag9`): an ordinary job straight
+  to the target (not staged), 38.6 s = 26.5 KB/s, SHA-256 `fd3567e8…` OK; the usual progress on both sides.
+- Step 10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
   Explorer drag).
 
 **Resume limit (approved and done 2026-11-30):** `MaxResumes` now counts only consecutive resumes *without
