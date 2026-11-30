@@ -3,6 +3,7 @@ using System.Windows.Threading;
 using NextTransfer.App.Services;
 using NextTransfer.App.ViewModels;
 using NextTransfer.App.Views;
+using NextTransfer.Core;
 
 namespace NextTransfer.App;
 
@@ -15,6 +16,9 @@ public partial class App : Application
     {
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandledException;
+
+        // Drag-out staging folders left by an earlier run (phase 7c).
+        _ = Task.Run(() => new StagingArea(StagingArea.DefaultRoot).Purge(DateTime.UtcNow.AddMinutes(-10)));
 
         var settings = AppSettings.Load();
         ThemeService.Apply(settings.Theme);
@@ -32,6 +36,8 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _main?.SaveState();
+        // Folders from drags in the last few minutes may still be read by an Explorer copy; the next start-up purges them.
+        new StagingArea(StagingArea.DefaultRoot).Purge(DateTime.UtcNow.AddMinutes(-10));
         if (_service is { } service)
         {
             // Engine and server shutdown is async; give it a bounded wait off the UI thread.

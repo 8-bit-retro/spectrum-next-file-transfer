@@ -18,6 +18,8 @@
                 <RowDefinition />
                 <RowDefinition />
                 <RowDefinition />
+                <RowDefinition />
+                <RowDefinition />
             </Grid.RowDefinitions>
             <TextBlock Text="TCP port" VerticalAlignment="Center" />
             <TextBox Grid.Column="1" Text="{Binding TcpPort, UpdateSourceTrigger=PropertyChanged}" Width="100" HorizontalAlignment="Left" />
@@ -26,9 +28,20 @@
             <TextBlock Grid.Row="2" Text="Chunk size" VerticalAlignment="Center" Margin="0,8,0,0" />
             <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding ChunkSizes}" SelectedItem="{Binding ChunkSize}"
                       Width="100" HorizontalAlignment="Left" Margin="0,8,0,0" />
+            <TextBlock Grid.Row="3" Text="Max baud" VerticalAlignment="Center" Margin="0,8,0,0" />
+            <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding BaudRates}" SelectedItem="{Binding MaxBaud}"
+                      Width="100" HorizontalAlignment="Left" Margin="0,8,0,0" />
+            <TextBlock Grid.Row="4" Text="Read delay (ms)" VerticalAlignment="Center" Margin="0,8,0,0" />
+            <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding ReadReplyDelays}" SelectedItem="{Binding ReadReplyDelay}"
+                      Width="100" HorizontalAlignment="Left" Margin="0,8,0,0" />
         </Grid>
         <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,16"
-                   Text="Changing the port restarts the listener and drops the current connection. A new chunk size applies from the next connection." />
+                   Text="Changing the port restarts the listener and drops the current connection. Chunk size and read delay apply at once; the maximum baud rate from the next connection or re-probe (the app climbs towards it and stops at the first rate that fails). Keep the chunk size at 4096: smaller chunks make copies from the Next stall at high baud rates. Read delay is a pause before each reply when copying from the Next; leave it at 0 unless such copies stall." />
+
+        <TextBlock Text="Transfers" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <CheckBox Content="Verify each file with CRC-32 after copying" IsChecked="{Binding VerifyCrc}" Margin="0,0,0,4" />
+        <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,16"
+                   Text="The Next reads its copy back from the card and compares checksums with the PC. A mismatch copies the file once more. Adds about 7 seconds per MB on the Next." />
 
         <TextBlock Text="Appearance" FontWeight="SemiBold" Margin="0,0,0,8" />
         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">

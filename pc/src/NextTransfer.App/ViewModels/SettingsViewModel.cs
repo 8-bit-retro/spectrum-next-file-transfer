@@ -10,12 +10,19 @@ public sealed partial class SettingsViewModel : ObservableObject
     {
         TcpPort = s.TcpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         ChunkSize = s.ChunkSize;
+        MaxBaud = s.MaxBaud;
+        ReadReplyDelay = s.ReadReplyDelay;
         Theme = s.Theme;
         ShowHiddenFiles = s.ShowHiddenFiles;
+        VerifyCrc = s.VerifyCrc;
     }
 
     public static IReadOnlyList<int> ChunkSizes { get; } =
-        [.. new[] { 256, 512, 1024, 2048, 4096 }.Where(c => c <= ProtocolConstants.MaxChunkSize)];
+        [.. new[] { 256, 512, 1024, 1536, 2048, 2560, 2920, 3072, 3584, 4096 }.Where(c => c <= ProtocolConstants.MaxChunkSize)];
+
+    public static IReadOnlyList<int> ReadReplyDelays { get; } = [0, 5, 10, 15, 20, 30];
+
+    public static IReadOnlyList<int> BaudRates { get; } = ProtocolConstants.BaudLadder;
 
     public static IReadOnlyList<ThemeChoice> Themes { get; } = Enum.GetValues<ThemeChoice>();
 
@@ -27,10 +34,19 @@ public sealed partial class SettingsViewModel : ObservableObject
     public partial int ChunkSize { get; set; }
 
     [ObservableProperty]
+    public partial int MaxBaud { get; set; }
+
+    [ObservableProperty]
+    public partial int ReadReplyDelay { get; set; }
+
+    [ObservableProperty]
     public partial ThemeChoice Theme { get; set; }
 
     [ObservableProperty]
     public partial bool ShowHiddenFiles { get; set; }
+
+    [ObservableProperty]
+    public partial bool VerifyCrc { get; set; }
 
     public string? PortError => ParsedPort is null ? "Enter a port between 1 and 65535." : null;
 
@@ -42,8 +58,11 @@ public sealed partial class SettingsViewModel : ObservableObject
         var restart = s.TcpPort != ParsedPort;
         s.TcpPort = ParsedPort ?? s.TcpPort;
         s.ChunkSize = ChunkSize;
+        s.MaxBaud = MaxBaud;
+        s.ReadReplyDelay = ReadReplyDelay;
         s.Theme = Theme;
         s.ShowHiddenFiles = ShowHiddenFiles;
+        s.VerifyCrc = VerifyCrc;
         return restart;
     }
 }

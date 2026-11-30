@@ -4,7 +4,8 @@ using NextTransfer.Protocol;
 using NextTransfer.Simulator;
 
 // Usage: NextTransfer.Simulator [--root DIR] [--host HOST | --discover] [--port N] [--baud N]
-//                               [--corrupt P] [--drop P] [--chunk N]
+//                               [--corrupt P] [--drop P] [--chunk N] [--max-baud N] [--stored-baud N]
+//                               [--refuse-above N]
 var root = Path.Combine(Path.GetTempPath(), "nxft-sim");
 string? host = "127.0.0.1";
 var port = ProtocolConstants.TcpPort;
@@ -20,9 +21,15 @@ for (var i = 0; i < args.Length; i++)
         case "--discover": host = null; break;
         case "--port": port = int.Parse(Next()); break;
         case "--baud": options.Baud = int.Parse(Next()); break;
+        case "--max-baud": options.MaxBaud = int.Parse(Next()); break;
+        case "--stored-baud": options.StoredBaud = int.Parse(Next()); break;
+        case "--refuse-above": options.RefuseSwitchAbove = int.Parse(Next()); break;
         case "--corrupt": options.CorruptInbound = options.CorruptOutbound = double.Parse(Next()); break;
         case "--drop": options.DropReply = double.Parse(Next()); break;
         case "--chunk": options.ChunkSize = ushort.Parse(Next()); break;
+        case "--hold-tail": options.HoldReadReplyTail = [.. Next().Split(',').Select(int.Parse)]; break;
+        case "--lose-tail": options.ReleaseHeldTail = false; break;
+        case "--corrupt-write": options.CorruptWrites = [.. Next().Split(',').Select(int.Parse)]; break;
         default:
             Console.Error.WriteLine($"Unknown argument {args[i]}");
             return 2;

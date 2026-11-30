@@ -114,6 +114,7 @@ Mouse: click/double-click, Ctrl/Shift click, rubber-band (PC), drag & drop (PC),
 5. **Next UI**: dual-pane browser, PC browsing via `PC_LIST`, `JOB` initiation, progress.
 6. **Speed**: baud probing ladder, auto step-down, measure and tune chunk size/pacing.
 7. **Polish**: drag Next items out to Windows Explorer, CRC-32 verify option, published single-file exe.
+   (Next-side mouse support, deferred here from phase 5, was deferred again on 2026-11-24.)
 
 ## Verification
 - `dotnet build` + `dotnet test` each PC phase (codec vectors, engine vs simulator with 1 % byte

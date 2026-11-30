@@ -35,6 +35,7 @@ public sealed partial class MainViewModel : ObservableObject
     public ConnectionViewModel Connection { get; }
     public IReadOnlyList<string> Log => _service.Log;
     public IFileSystem LocalFileSystem => _service.Local;
+    public TransferEngine Engine => _service.Engine;
 
     public FilePaneViewModel ActivePane => Pc.IsActive ? Pc : Next;
     public FilePaneViewModel OtherPane => Pc.IsActive ? Next : Pc;
@@ -215,7 +216,7 @@ public sealed partial class MainViewModel : ObservableObject
         var restart = edited.ApplyTo(_settings);
         _settings.Save();
         ThemeService.Apply(_settings.Theme);
-        _service.ApplyChunkSize();
+        _service.ApplyLinkSettings();
         if (restart)
             await _service.RestartAsync();
         if (hiddenChanged)

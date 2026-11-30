@@ -174,9 +174,94 @@ public class MessageTests
     }
 
     [Fact]
+    public void Stats_RoundTrip_AndTickConversion()
+    {
+        var stats = new NextStats(50, 312, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11);
+        Assert.Equal(stats, Messages.DecodeStats(Messages.EncodeStats(stats)));
+        Assert.Equal(1.0, stats.ToTime(15600).TotalSeconds, 6);
+        Assert.True(Messages.DecodeStatsRequest(Messages.EncodeStatsRequest(true)));
+        Assert.False(Messages.DecodeStatsRequest([]));
+    }
+
+    [Fact]
     public void TruncatedPayload_ThrowsBadFrame()
     {
         var ex = Assert.Throws<ProtocolException>(() => Messages.DecodeOpenReadResponse([1, 2]));
         Assert.Equal(ErrorCode.BadFrame, ex.Code);
+    }
+
+    [Fact]
+    public void OptionalTrailingBytes_DefaultWhenAbsent()
+    {
+        // Phase 4 Nexts send JOB without the conflict byte; phase 4 PCs send STATUS without the state byte.
+        var job = new JobRequest(JobOperation.Move, Side.Next, Side.Pc, @"C:\x", ["C:/a", "C:/b"], JobConflictPolicy.KeepBoth);
+        var wire = Messages.EncodeJob(job);
+        Assert.Equal(job.Conflict, Messages.DecodeJob(wire).Conflict);
+        Assert.Equal(job.Paths, Messages.DecodeJob(wire).Paths);
+        Assert.Equal(JobConflictPolicy.Ask, Messages.DecodeJob(wire.AsSpan(0, wire.Length - 1)).Conflict);
+
+        var status = new StatusNotice(3, 1, 2, 10, 20, "f", JobStatusState.Failed);
+        var sw = Messages.EncodeStatus(status);
+        Assert.Equal(status, Messages.DecodeStatus(sw));
+        Assert.Equal(JobStatusState.Running, Messages.DecodeStatus(sw.AsSpan(0, sw.Length - 1)).State);
+    }
+
+    [Fact]
+    public void HelloResponse_BaudTrailer_IsOptional()
+    {
+        var plain = new HelloResponse(1, 2048, 4352, "NXFT 0.6", "3.03.03", 10);
+        var decoded = Messages.DecodeHelloResponse(Messages.EncodeHelloResponse(plain));
+        Assert.Equal(plain, decoded);
+        Assert.False(decoded.SupportsBaud);
+
+        var withBaud = plain with { CurrentBaud = 115200, StoredBaud = 921600 };
+        var wire = Messages.EncodeHelloResponse(withBaud);
+        Assert.Equal(Messages.EncodeHelloResponse(plain).Length + 8, wire.Length);
+        decoded = Messages.DecodeHelloResponse(wire);
+        Assert.Equal(withBaud, decoded);
+        Assert.True(decoded.SupportsBaud);
+    }
+
+    [Fact]
+    public void Read_ReplyDelayIsAnOptionalTrailingByte()
+    {
+        Assert.Equal(new byte[] { 3, 0x00, 0x10 }, Messages.EncodeRead(3, 4096));
+        Assert.Equal(new byte[] { 3, 0x00, 0x10, 20 }, Messages.EncodeRead(3, 4096, 20));
+        Assert.Equal(((byte)3, (ushort)4096), Messages.DecodeRead(Messages.EncodeRead(3, 4096, 20)));
+    }
+
+    [Fact]
+    public void HelloResponse_Caps_FollowTheBaudPair_AndAreOptional()
+    {
+        var withBaud = new HelloResponse(1, 4096, 4352, "NXFT 0.9.5", "3.03.03", 10, 115200, 2000000);
+        Assert.False(Messages.DecodeHelloResponse(Messages.EncodeHelloResponse(withBaud)).SupportsResume);
+
+        var withCaps = withBaud with { Caps = NextCaps.Resume };
+        var wire = Messages.EncodeHelloResponse(withCaps);
+        Assert.Equal(Messages.EncodeHelloResponse(withBaud).Length + 1, wire.Length);
+        var decoded = Messages.DecodeHelloResponse(wire);
+        Assert.Equal(withCaps, decoded);
+        Assert.True(decoded.SupportsResume);
+    }
+
+    [Fact]
+    public void OpenRead_Offset_IsOptional()
+    {
+        Assert.Equal(("D:/a.bin", 0u), Messages.DecodeOpenRead(Messages.EncodePath("D:/a.bin")));
+        Assert.Equal(Messages.EncodePath("D:/a.bin"), Messages.EncodeOpenRead("D:/a.bin"));
+        Assert.Equal(("D:/a.bin", 413696u), Messages.DecodeOpenRead(Messages.EncodeOpenRead("D:/a.bin", 413696)));
+    }
+
+    [Fact]
+    public void OpenWrite_FlagsAndOffset_AreOptional()
+    {
+        var plain = new OpenWriteRequest(1000, null, "C:/x.bin");
+        var plainWire = Messages.EncodeOpenWrite(plain);
+        Assert.Equal(plain, Messages.DecodeOpenWrite(plainWire));
+
+        var resume = plain with { Flags = OpenWriteFlags.Resumable | OpenWriteFlags.Resume, Offset = 65536 };
+        var wire = Messages.EncodeOpenWrite(resume);
+        Assert.Equal(plainWire.Length + 5, wire.Length);
+        Assert.Equal(resume, Messages.DecodeOpenWrite(wire));
     }
 }

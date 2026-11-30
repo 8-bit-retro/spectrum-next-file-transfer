@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using NextTransfer.App.Services;
 
 namespace NextTransfer.App.ViewModels;
@@ -15,7 +16,11 @@ public sealed partial class ConnectionViewModel : ObservableObject
     {
         _service = service;
         service.PropertyChanged += OnServicePropertyChanged;
-        _timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => UpdateStatistics(), Dispatcher.CurrentDispatcher);
+        _timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
+        {
+            UpdateStatistics();
+            ReprobeCommand.NotifyCanExecuteChanged();
+        }, Dispatcher.CurrentDispatcher);
         _timer.Start();
         Update();
     }
@@ -32,6 +37,12 @@ public sealed partial class ConnectionViewModel : ObservableObject
     [ObservableProperty]
     public partial string Statistics { get; private set; } = string.Empty;
 
+    /// <summary>Re-runs the baud ladder from the current rate; not while a job involving the Next runs.</summary>
+    [RelayCommand(CanExecute = nameof(CanReprobe))]
+    private Task ReprobeAsync() => _service.ReprobeAsync();
+
+    private bool CanReprobe() => IsConnected && !_service.IsBusy;
+
     private void OnServicePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ConnectionService.Connection) or nameof(ConnectionService.ListenerStatus))
@@ -42,6 +53,7 @@ public sealed partial class ConnectionViewModel : ObservableObject
     {
         var c = _service.Connection;
         IsConnected = c is not null;
+        ReprobeCommand.NotifyCanExecuteChanged();
         if (c is null)
         {
             Headline = _service.ListenerStatus;

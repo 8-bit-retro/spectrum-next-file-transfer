@@ -9,6 +9,7 @@ Wi-Fi file transfer between a Windows PC and a ZX Spectrum Next (KS1/KS2/KS3) vi
 
 Both speak one protocol: [docs/protocol.md](docs/protocol.md). Plan: [docs/plan.md](docs/plan.md).
 Progress and handover notes: [docs/status.md](docs/status.md).
+Documentation: [user manual](docs/user-manual.md) (for Next owners), [architecture](docs/architecture.md) (for developers).
 
 ## Layout
 
@@ -20,8 +21,8 @@ pc/            .NET solution (NextTransfer.slnx)
   src/NextTransfer.App         WPF app (NextTransfer.exe)
   src/NextTransfer.Simulator   fake Next (console app) for development without hardware
   tests/NextTransfer.Tests     unit + integration tests (xUnit)
-next/          Next-side program (not started)
-tools/         build/run scripts (empty)
+next/          Next-side program NXFT.NEX (z88dk C + asm), build.ps1
+tools/         cspect.ps1 (emulator launch), sync.ps1 (NextSync deploy)
 ```
 
 ## Build and test
@@ -57,3 +58,24 @@ dotnet run --project src/NextTransfer.Simulator -- --baud 115200
 
 It connects to the PC app on TCP 2350, retrying every 2 s, and serves `%TEMP%\nxft-sim\{C,D,M}` as Next
 drives, filling them with sample files on first run.
+
+## Next side
+
+Requires z88dk (built with v26997, 2026-11-11) in `C:\z88dk`.
+
+```powershell
+& .
+extuild.ps1          # -> next/build/NXFT.nex, log in next/build/build.log
+```
+
+Put `NXFT.NEX` on the Next's SD card (e.g. `D:/NXFT/`) and run it from the browser; afterwards it can be
+updated through the PC app itself. NXFT finds the PC by UDP broadcast (port 2351), then connects on TCP 2350.
+Optional `/SYS/NXFT.CFG` on the same drive (or `C:/SYS/NXFT.CFG`):
+
+```
+ip=192.168.1.10     PC address if discovery gets no reply (saved automatically)
+port=2350
+drives=CD           only offer these drives; probing an unmapped letter hangs NextZXOS
+```
+
+BREAK (then Y) quits.

@@ -55,6 +55,11 @@
                                    TextTrimming="CharacterEllipsis"
                                    Visibility="{Binding IsConnected, Converter={StaticResource VisibleWhen}}" />
                     </StackPanel>
+                    <Button Command="{Binding ReprobeCommand}" Margin="8,0,0,0" Padding="6,2" VerticalAlignment="Center"
+                            ToolTip="Re-probe link speed: climb the baud ladder again up to the cap in Settings"
+                            Visibility="{Binding IsConnected, Converter={StaticResource VisibleWhen}}">
+                        <TextBlock Style="{StaticResource IconGlyph}" Text="&#xE895;" />
+                    </Button>
                 </StackPanel>
             </Border>
 

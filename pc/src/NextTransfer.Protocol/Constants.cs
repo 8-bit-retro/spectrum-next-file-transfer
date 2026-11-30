@@ -39,12 +39,16 @@ public enum MessageType : byte
     Echo = 0x11,
     Status = 0x12,
     Bye = 0x13,
+    Stats = 0x14,
 
     // Next -> PC upcalls (only as the reply to Ping)
     PcDrives = 0x40,
     PcList = 0x41,
     Job = 0x42,
     Cancel = 0x43,
+    PcMkDir = 0x44,
+    PcDelete = 0x45,
+    PcRename = 0x46,
 
     Pong = Ping | ProtocolConstants.ResponseFlag,
     Nak = 0xFE,
@@ -80,10 +84,48 @@ public enum JobOperation : byte
     Move = 1,
 }
 
+/// <summary>Conflict policy carried by a JOB upcall (optional trailing byte; absent = Ask).</summary>
+public enum JobConflictPolicy : byte
+{
+    Ask = 0,
+    Overwrite = 1,
+    Skip = 2,
+    KeepBoth = 3,
+}
+
+/// <summary>Job state carried by STATUS (optional trailing byte; absent = Running).</summary>
+public enum JobStatusState : byte
+{
+    Running = 0,
+    Done = 1,
+    Failed = 2,
+    Cancelled = 3,
+}
+
 public enum CloseMode : byte
 {
     Commit = 0,
     Abort = 1,
+}
+
+/// <summary>HELLO trailer capability bits (phase 6f).</summary>
+[Flags]
+public enum NextCaps : byte
+{
+    None = 0,
+    /// <summary>OPEN_READ takes an offset; OPEN_WRITE takes flags + offset and can keep a partial file over a link loss.</summary>
+    Resume = 0x01,
+}
+
+/// <summary>Optional OPEN_WRITE flags (phase 6f; only sent when the Next reports <see cref="NextCaps.Resume"/>).</summary>
+[Flags]
+public enum OpenWriteFlags : byte
+{
+    None = 0,
+    /// <summary>Keep the partial file if the link drops (a later OPEN_WRITE with <see cref="Resume"/> continues it).</summary>
+    Resumable = 0x01,
+    /// <summary>Open the existing file and continue writing at the request's offset.</summary>
+    Resume = 0x02,
 }
 
 [Flags]
