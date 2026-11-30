@@ -64,7 +64,7 @@ Good to know:
 - You can also **drag files from Windows Explorer** onto either pane.
 - You can **drag files and folders out to Windows Explorer** (or the desktop, or another program) from either
   pane. Items from the Next are first copied to a temporary folder on the PC, with a small progress window
-  (press **Esc** to cancel), and the drop finishes when they have all arrived. Dragging out of the Next pane
+  (press **Esc** or click **Cancel** to stop), and the drop finishes when they have all arrived. Dragging out of the Next pane
   always copies; the files stay on the Next.
 - The **transfer queue** at the bottom shows progress, speed and a Cancel button for each job.
 - If a file already exists at the destination you are asked whether to overwrite, skip or keep both.

@@ -223,7 +223,8 @@ so a drag from the Next pane carries `FileDrop` paths in a fresh folder under `%
 `QueryContinueDrag`, when the button is released over a window of another process and the target accepts the
 drop, `PaneDragDrop` enqueues an ordinary Copy job Next → staging folder and shows `StagingDialog` modally until it
 ends; the drop then goes ahead (`DragAction.Drop`) and Explorer copies from staging, or is cancelled. OLE keeps the
-mouse captured during that loop, so Esc is the reliable cancel. Drops inside the app use the in-process pane format
+mouse captured during that loop, but both Esc and a click on the dialog's Cancel button cancel the staging (checked
+on hardware 2026-11-30). Drops inside the app use the in-process pane format
 and are not staged. Staging folders older than 10 minutes are purged at start-up and exit. PC-pane drags carry
 their real paths.
 
