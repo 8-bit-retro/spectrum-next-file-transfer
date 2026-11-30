@@ -1,6 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-24 late evening (**phase 7 in progress**: `NXFT.NEX 0.9.7` on the Next, verify passed on hardware, drag-out partly checked; resume-limit change awaiting approval). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-11-30 (**phase 7 in progress**: `NXFT.NEX 0.9.7` on the Next, verify passed on hardware, default baud 460800, resume limit now counts only resumes without progress; drag steps 6–10 and published-exe run left). Branch: `feature/phase7-polish` (from `feature/phase6-speed`; `main` = phase 3, GitHub default). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
 
 ## Phase status
 
@@ -652,12 +652,13 @@ single-file exe. Next mouse deferred again.
 - Steps 7–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
   Explorer drag).
 
-**Proposed, not approved yet:** count only consecutive resumes *without progress* against `MaxResumes` (reset the
-counter when bytes were confirmed since the last resume); keep `Resumes` and the warnings. Affects all jobs (app
-and bench). Test: simulator drops the link > 10 times in one job; it should complete.
+**Resume limit (approved and done 2026-11-30):** `MaxResumes` now counts only consecutive resumes *without
+progress* (`TransferJob.ResumesWithoutProgress`, reset when `BytesDone` grew since the last resume); `Resumes` and
+the warnings are unchanged. Affects app and bench. Tests: `Resume_StopsAfterMaxResumes_WithoutProgress` (drops at
+100 000/100 001/100 002 sim bytes, no reply between) and `Resume_ManySpacedDrops_ExceedingMaxResumes_Complete`
+(12 drops, completes). PC **90/90**.
 
-**Pending:** the resume-limit decision; drag steps 6 (retry) to 10; one transfer from the published exe. All phase 7
-work so far is committed on `feature/phase7-polish`.
+**Pending:** drag steps 6 (retry) to 10; one transfer from the published exe.
 
 ### Baud comparison and drive-list fix (2026-11-25, issue 5, NXFT 0.9.7)
 

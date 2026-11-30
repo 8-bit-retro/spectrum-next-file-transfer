@@ -708,9 +708,11 @@ public class ResumeTests
     }
 
     [Fact]
-    public async Task Resume_StopsAfterMaxResumes()
+    public async Task Resume_StopsAfterMaxResumes_WithoutProgress()
     {
-        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [100_000, 200_000, 300_000] });
+        // Each threshold after the first is crossed by the first READ after the reconnect, whose reply is never sent:
+        // the PC confirms no bytes between the drops.
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = [100_000, 100_001, 100_002] });
         rig.Engine.MaxResumes = 2;
         File.WriteAllBytes(rig.SimPath("D:/big.bin"), Rig.RandomBytes(Big, 16));
 
@@ -718,6 +720,22 @@ public class ResumeTests
 
         Assert.Equal(TransferState.Failed, job.State);
         Assert.Equal(2, job.Resumes);
+    }
+
+    [Fact]
+    public async Task Resume_ManySpacedDrops_ExceedingMaxResumes_Complete()
+    {
+        // Twelve drops with progress between each: more than the default MaxResumes (10) in total, none in a row.
+        long[] drops = [.. Enumerable.Range(1, 12).Select(i => i * 80_000L)];
+        await using var rig = await Rig.StartAsync(new SimulatorOptions { DropLinkAfterBytes = drops });
+        var data = Rig.RandomBytes(Big, 17);
+        File.WriteAllBytes(rig.SimPath("D:/big.bin"), data);
+
+        var job = await rig.RunAsync(JobOperation.Copy, rig.Next, ["D:/big.bin"], rig.Local, rig.PcRoot);
+
+        Assert.True(job.State == TransferState.Completed, job.Error);
+        Assert.Equal(12, job.Resumes);
+        Assert.Equal(data, File.ReadAllBytes(rig.PcPath("big.bin")));
     }
 }
 

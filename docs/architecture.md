@@ -200,7 +200,8 @@ by the PC.
 **Resume after link loss (phase 6f).** The ESP passthrough freezes now and then (status.md §6e). NXFT resets the
 ESP and dials back in by itself. `TransferEngine.ReconnectAsync` (set by the app and the bench to
 `NextServer.WaitForReconnectAsync`) lets a running job wait for that new connection (`ResumeWait`, 60 s;
-`MaxResumes`, 10 per job), swap the new `NextFileSystem` into `job.Source`/`Destination` and carry on. Planning and
+`MaxResumes`, 10 resumes in a row with no bytes confirmed in between; a resume followed by progress resets the
+count), swap the new `NextFileSystem` into `job.Source`/`Destination` and carry on. Planning and
 per-item steps (stat, mkdir, conflicts, deletes for a move) are simply repeated. A file copy reopens only the side
 on the dead link, at the last confirmed offset, through `IResumableFileSystem` (OPEN_READ offset, or OPEN_WRITE
 resume on a partial file the Next kept); the PC side and its `.nxft-part` file stay open, and bytes already read but

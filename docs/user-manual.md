@@ -134,8 +134,8 @@ default): with smaller chunks, copies from the Next can stall at high speeds, an
 stall even at 4096. If a copy ever stalls, NXFT
 restarts the Wi-Fi module and reconnects by itself within about 20 seconds, and the copy **carries on from
 where it stopped**: the transfer line shows "Link lost: waiting for the Next to reconnect…" and the finished
-job lists each resume. You don't need to do anything. If the Next doesn't come back within a minute, the copy
-fails; start it again. (Resuming needs NXFT 0.9.6 or later; with an older NXFT a stall fails the copy.) The current rate and chunk
+job lists each resume. You don't need to do anything. If the Next doesn't come back within a minute, or the link drops
+ten times in a row without any data getting through, the copy fails; start it again. (Resuming needs NXFT 0.9.6 or later; with an older NXFT a stall fails the copy.) The current rate and chunk
 size are shown in the connection statistics of the PC window. If the link has stepped down (for example
 after Wi-Fi interference), the **re-probe** button (circular arrows, next to the connection indicator)
 climbs the ladder again without reconnecting; it is greyed out while a transfer runs. Large transfers are best left running. You can keep using the PC while they run.

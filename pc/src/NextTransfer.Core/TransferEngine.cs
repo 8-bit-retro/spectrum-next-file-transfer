@@ -66,6 +66,9 @@ public sealed class TransferJob
     internal readonly CancellationTokenSource Cancellation = new();
     internal readonly List<string> _warnings = [];
     internal ConflictResolution? ConflictDefault;
+    /// <summary>Resumes in a row with no bytes confirmed since the one before; checked against MaxResumes.</summary>
+    internal int ResumesWithoutProgress;
+    internal long BytesAtLastResume;
 
     public void Cancel() => Cancellation.Cancel();
 }
@@ -92,7 +95,8 @@ public sealed class TransferEngine : IAsyncDisposable
     /// <summary>How long a job waits for the Next to reconnect after a link loss.</summary>
     public TimeSpan ResumeWait { get; set; } = TimeSpan.FromSeconds(60);
 
-    /// <summary>Link losses one job survives before it fails.</summary>
+    /// <summary>Link losses in a row, with no bytes confirmed in between, that one job survives before it fails.
+    /// A resume after which bytes were confirmed resets the count, so long jobs survive any number of spaced-out losses.</summary>
     public int MaxResumes { get; set; } = 10;
 
     /// <summary>After each file, compare CRC-32s of source and copy; a mismatch copies the file once more.</summary>
@@ -372,7 +376,9 @@ public sealed class TransferEngine : IAsyncDisposable
     /// <summary>Waits for the Next to reconnect and swaps the new file system into the job.</summary>
     private async Task<bool> TryResumeAsync(TransferJob job, IFileSystem dead, CancellationToken ct)
     {
-        if (ReconnectAsync is not { } hook || job.Resumes >= MaxResumes)
+        if (job.BytesDone > job.BytesAtLastResume)
+            job.ResumesWithoutProgress = 0;
+        if (ReconnectAsync is not { } hook || job.ResumesWithoutProgress >= MaxResumes)
             return false;
         var lostAt = job.BytesDone;
         var clock = Stopwatch.StartNew();
@@ -397,6 +403,8 @@ public sealed class TransferEngine : IAsyncDisposable
         if (ReferenceEquals(job.Destination, dead))
             job.Destination = fresh;
         job.Resumes++;
+        job.ResumesWithoutProgress++;
+        job.BytesAtLastResume = job.BytesDone;
         job._warnings.Add($"Link lost at {lostAt:N0} bytes; resumed after {clock.Elapsed.TotalSeconds:F0} s.");
         JobChanged?.Invoke(this, job);
         return true;
