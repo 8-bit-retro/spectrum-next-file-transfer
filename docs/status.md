@@ -651,7 +651,10 @@ single-file exe. Next mouse deferred again.
   closed by itself; the drop was cancelled.
 - Step 6 **retry pass (2026-11-30, 460800, resume-limit change)**: `D:/NXFT` (10 files, 5 409 280 B) → `C:\Temp\NXFT-drag`
   in 199.8 s = 26.4 KB/s, **0 link losses**; sizes match, `bench1m.bin` and `rand1m.bin` SHA-256 match.
-- Steps 7–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
+- Steps 7 (Esc) and 8 (mouse click on Cancel) **pass**: `D:/NXFT/rand1m.bin` → Explorer, cancelled after 10–14 s
+  (jobs 2/3 "Cancelled" at 380 928 / 286 720 B); nothing dropped, the staging folders were removed at once, link
+  stayed up. So the Cancel button does respond to the mouse during the OLE drag loop.
+- Steps 9–10 not run yet (Esc mid-staging and whether Cancel responds to the mouse; Next → PC pane drag; PC pane →
   Explorer drag).
 
 **Resume limit (approved and done 2026-11-30):** `MaxResumes` now counts only consecutive resumes *without
