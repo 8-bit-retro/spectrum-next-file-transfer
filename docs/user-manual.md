@@ -68,14 +68,15 @@ Good to know:
   always copies; the files stay on the Next.
 - The **transfer queue** at the bottom shows progress, speed and a Cancel button for each job.
 - If a file already exists at the destination you are asked whether to overwrite, skip or keep both.
-  Tick *Apply to all* to answer once for the whole job.
+  Tick *Do the same for all remaining conflicts in this job* to answer once; *Cancel job* stops the whole job.
 - **Deleting on the PC** goes to the Recycle Bin. **Deleting on the Next is permanent.** The Next has no
   Recycle Bin, so the confirmation defaults to Cancel.
 - Copying a whole drive makes a folder called `Next_C` (or `PC_C`) at the destination.
 - Files over 4 GB cannot go to the Next (its SD card format cannot hold them). They are skipped with a warning.
 - File names are adjusted for the Next where needed: characters it cannot store become `_`.
-- The gear button opens **Settings**: connection port, light/dark theme, and whether hidden and system
-  files are shown.
+- The gear button opens **Settings**: TCP port, chunk size, max baud, read delay (section 6), CRC-32 verify
+  (below), theme (System, Light or Dark) and whether hidden and system files are shown. **Read delay** is a
+  pause before each reply when copying from the Next; leave it at 0 unless such copies stall.
 - **Verify each file with CRC-32** (Settings, off by default) checks every copied file against the original: the
   Next reads its copy back from the card and both sides compare checksums. A file that does not match is copied
   once more; if it still does not match, the job stops with an error. It adds about 7 seconds per MB read on the
@@ -83,7 +84,7 @@ Good to know:
 
 ## 5. Using the Next
 
-The Next screen shows two panes: the Next's own drives on one side and the PC's on the other. A key bar
+The Next screen shows two panes: the Next's own drives on the left and the PC's on the right. A key bar
 at the bottom reminds you of the commands.
 
 | Key | Action |
@@ -101,7 +102,7 @@ at the bottom reminds you of the commands.
 | K | New folder |
 | D | Delete (asks Y/N). Permanent on the Next, Recycle Bin on the PC |
 | F | Refresh |
-| O | Choose what happens if a file already exists: skip / overwrite / keep both |
+| O | Choose what happens if a file already exists: skip (default) / overwrite / keep both; shown at the end of the key bar |
 | X | Cancel the running transfer |
 | P | Type the PC's IP address by hand |
 | BREAK | Quit (asks Y/N) |
@@ -175,5 +176,5 @@ does not probe floppy-style drive letters that do not exist.
 | Copied files show today's date instead of the original | Known limitation: original file dates are not yet carried across on every route. |
 | Transfer seems stuck | Large files take minutes (section 6). Look at the speed in the transfer queue. Press **X** on the Next, or Cancel on the PC, to stop. |
 
-PC log lines and a timing report for each transfer are kept in `%APPDATA%\NXFT\perf.log`. Include it if
-you report a problem.
+Everything shown in the PC app's Log tab is kept in `%APPDATA%\NXFT\app.log`, and a timing report for each
+transfer in `%APPDATA%\NXFT\perf.log`. Include both if you report a problem.

@@ -9,7 +9,7 @@ Wi-Fi file transfer between a Windows PC and a ZX Spectrum Next (KS1/KS2/KS3) vi
 
 Both speak one protocol: [docs/protocol.md](docs/protocol.md). Plan: [docs/plan.md](docs/plan.md).
 Progress and handover notes: [docs/status.md](docs/status.md).
-Documentation: [user manual](docs/user-manual.md) (for Next owners), [architecture](docs/architecture.md) (for developers).
+Documentation: [user guide](docs/user-guide.md) (step-by-step, for non-technical users), [user manual](docs/user-manual.md) (reference, for Next owners), [architecture](docs/architecture.md) (for developers).
 
 ## Layout
 
