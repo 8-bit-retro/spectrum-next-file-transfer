@@ -26,7 +26,10 @@ on its own screen.
 
 ### On the Next
 
-1. Copy **NXFT.NEX** to the SD card, for example into a folder called `NXFT` on the removable card (D:).
+1. Copy **NXFT.NEX** to the SD card, for example into a folder called `NXFT` on the external card.
+   On a KS3 Next the external card is `D:` (the internal card, `C:`, holds the operating system), so
+   the program is `D:/NXFT/NXFT.NEX`. A KS1 or KS2 Next has only the external card, as `C:`, so it is
+   `C:/NXFT/NXFT.NEX` there. This manual uses the KS3 letters.
 2. From then on you can update it from the PC app itself by copying the new file over the old one.
 
 ## 3. Starting a session
@@ -143,7 +146,9 @@ climbs the ladder again without reconnecting; it is greyed out while a transfer 
 
 ## 7. Settings file on the Next (optional)
 
-NXFT saves what it learns in a small text file, `NXFT.CFG`, in the `SYS` folder of the Next's SD card.
+NXFT saves what it learns in a small text file, `NXFT.CFG`, in the `SYS` folder of the drive NXFT runs from
+(`D:/SYS/NXFT.CFG` on a KS3, `C:/SYS/NXFT.CFG` on a KS1 or KS2; NXFT also looks in `C:/SYS` if it is
+not there).
 You rarely need to touch it. Each line is optional:
 
 ```

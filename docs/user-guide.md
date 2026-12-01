@@ -20,6 +20,16 @@ builds on the one before.
 10. [How long will it take?](#10-how-long-will-it-take)
 11. [If something goes wrong](#11-if-something-goes-wrong)
 12. [Quick reference](#12-quick-reference)
+13. [Document history](#13-document-history)
+
+<div class="docinfo">
+<table>
+<tr><td>Document version</td><td>1.0, published 1 December 2026 (see <a href="#13-document-history">Document history</a>)</td></tr>
+<tr><td>Applies to</td><td>Next app <code>NXFT.NEX</code> 0.9.7 and PC app <code>NextTransfer.exe</code> 0.1.0</td></tr>
+<tr><td>Reporting errors</td><td>Email <a href="mailto:hello@8-bit-retro.co.uk">hello@8-bit-retro.co.uk</a> with the subject <b>NXFT [your issue]</b></td></tr>
+</table>
+<p>Created by Tony Preston and the ubiquitous Claude.</p>
+</div>
 
 ---
 
@@ -46,6 +56,12 @@ Windows into the PC app.
 > **One important rule:** the PC app must be running for anything to work, even when you start a copy
 > from the Next. The PC does the actual copying behind the scenes; the Next just tells it what to do.
 
+<!-- separate boxes -->
+
+> **Take care when deleting on the Next.** Files you delete on the Next are **gone for good**: the Next
+> has no Recycle Bin, whichever app you delete them from. (Files deleted on the PC go to the Windows
+> **Recycle Bin**, so you can get them back.) See [section 8](#making-folders-renaming-and-deleting).
+
 ---
 
 ## 2. What you need
@@ -62,6 +78,15 @@ Before you start, check you have all of these:
       your PC). After that, NXFT can update itself.
 - [ ] The two NXFT files: **`NextTransfer.exe`** and **`NXFT.NEX`**.
 
+> **Which Next do you have?** This guide is written for the **KS3** (Issue 5) Next, which has two SD cards: an
+> **internal** card that holds the operating system (drive **`C:`** on the Next) and an **external** card
+> for your own files (drive **`D:`**). NXFT and your games go on the external card, so this guide uses
+> **`D:`** throughout.
+>
+> The **KS1 and KS2** (Issue 2 and 4) Next have only the one external card, and it is drive **`C:`**. If you have one of
+> these, read **`C:`** wherever this guide says **`D:`** for a Next drive (for example `C:/NXFT` instead
+> of `D:/NXFT`). Everything else is the same.
+
 ---
 
 ## 3. Installing NXFT
@@ -70,7 +95,8 @@ You install each part once. It takes about five minutes.
 
 ### 3.1 Install the PC app
 
-1. On your PC, open **File Explorer** and make a new folder for NXFT, for example `C:\NXFT`.
+1. In **File Explorer** on your PC, create a folder where you will copy the `NextTransfer.exe` file
+   (for example, `C:\NXFT`).
 2. Copy **`NextTransfer.exe`** into `C:\NXFT`.
 3. Double-click **`C:\NXFT\NextTransfer.exe`** to start it.
    - The first start takes a few seconds longer than usual. That is normal.
@@ -93,7 +119,7 @@ Nothing else needs installing on the PC. To remove NXFT later, just delete the `
 
 You only do this the first time. Later versions can be copied across with NXFT itself.
 
-1. Switch the Next off and take out its **SD card**.
+1. Switch the Next off and take out its **external SD card** (on a KS1 or KS2, its only SD card).
 2. Put the SD card into your PC's card reader. It appears in File Explorer as a new drive
    (for example `E:`).
 3. On the SD card, make a folder called **`NXFT`**, so you have `E:\NXFT`.
@@ -101,9 +127,8 @@ You only do this the first time. Later versions can be copied across with NXFT i
 5. Eject the card safely (right-click the drive in File Explorer, choose **Eject**), put it back in the
    Next, and switch the Next on.
 
-On the Next, that folder is usually `C:/NXFT`. (The Next names its drives differently from Windows:
-the card you just used is normally `C:` on the Next, even though Windows called it `E:`. If your card
-is set up with more than one drive, it may be `D:/NXFT` instead. This guide uses `C:` throughout.)
+On the KS3 (Issue 5) Next, the external SD card will be drive `D:` by default, so you will see
+**`D:/NXFT`**. On KS1 and KS2 machines (Issue 2 and 4), it will be **`C:/NXFT`** by default.
 
 ---
 
@@ -119,7 +144,7 @@ Do this every time you want to use NXFT.
 ### Step 2: Start the Next app
 
 1. On the Next, open the **Browser** from the NextZXOS main menu.
-2. Go into the **`NXFT`** folder (`C:/NXFT`).
+2. Go to drive **`D:`** and into the **`NXFT`** folder (`D:/NXFT`).
 3. Move the highlight onto **`NXFT.NEX`** and press **ENTER**.
 
 The Next screen shows a series of messages as it starts:
@@ -133,8 +158,9 @@ The Next screen shows a series of messages as it starts:
 
 ### Step 3: Check both screens
 
-- **On the PC:** the right-hand pane fills with the Next's drives (for example `C:` and `D:`), and the
-  connection box at the top of the window shows **"Next"** followed by the Next's network address.
+- **On the PC:** the right-hand pane fills with the Next's drives (on a KS3, `C:` for the internal card,
+  `D:` for the external card, and possibly others such as `M:`, the Next's RAM drive), and the connection box at the top
+  of the window shows a green dot and **"Next"** followed by the Next's network address.
 - **On the Next:** the screen shows two panes, the Next on the left and the PC on the right.
 
 You are connected. Leave both apps running while you work.
@@ -152,29 +178,25 @@ You are connected. Leave both apps running while you work.
 
 ## 5. Finding your way around the PC app
 
-```
-+------------------------------------------------------------------------------------+
-| [Connection box]  [Copy] [Move] [New folder] [Rename] [Delete]           [Gear]    |
-+-----------------------------------------+------------------------------------------+
-|  PC                                     |  Next                                    |
-|  C: > Spectrum > Games                  |  C: > GAMES                              |
-|  Name             Size   Type  Modified |  Name             Size   Type  Modified  |
-|  ...                                    |  ...                                     |
-+-----------------------------------------+------------------------------------------+
-| Transfers  |  Log                                                                  |
-|  (progress of each copy appears here)                                              |
-+------------------------------------------------------------------------------------+
-| Key reminder bar                                                                   |
-+------------------------------------------------------------------------------------+
-```
+This is the PC app part-way through copying `music-demo.nex` from the PC to the Next's `D:/GAMES` folder.
 
-- **Left pane:** your PC.
-- **Right pane:** the Next.
-- **Top bar:** the connection box (shows whether the Next is connected), the action buttons, and the
-  **gear** button for Settings.
-- **Path bar** (above each list): shows where you are, for example `C: > Spectrum > Games`. Click any
-  part of it to jump back to that folder.
-- **Transfers** tab (bottom): shows each copy as it happens, with a progress bar and a **Cancel** button.
+![The PC app, with numbered areas](images/pc-app.png)
+
+| | Area | What it is for |
+|---|---|---|
+| **(1)** | Action buttons | **Copy**, **Move**, **New folder**, **Rename** and **Delete**. They work on the files selected in the active pane: the one you last clicked in, which has a **blue border** (the PC pane in this picture). |
+| **(2)** | Gear button | Opens **Settings** ([section 9](#9-settings)). |
+| **(3)** | Connection box | A green dot and **Next** with its network address when the Next is connected. The small grey line underneath shows the link speed and error counts. Hover over it for more detail. |
+| **(4)** | Re-try faster speeds | Asks the link to try its faster speeds again ([section 9.2](#92-the-connection-box-and-link-speed)). |
+| **(5)** | Drive box | Select a drive on the PC. |
+| **(6)** | Path bar | Where you are, for example `C: > Spectrum > Games`. Click any part to jump back to that folder. |
+| **(7)** | Up and Refresh | The arrow goes up one folder; the circular arrow re-reads the list. |
+| **(8)** | PC pane (left) | The files on your PC. |
+| **(9)** | Next pane (right) | The files on the Next, here `D: > GAMES`. |
+| **(10)** | Status line | How many folders and files are in the list, how many are selected, and the free space. |
+| **(11)** | Transfers and Log tabs | **Transfers** lists every copy; the number in brackets says how many are running. **Log** shows the app's messages. |
+| **(12)** | A transfer | What is being copied and where to, a progress bar, the speed and the time left, with a **Cancel** button. |
+| **(13)** | Key reminder | The keyboard shortcuts. |
 
 ### Moving around
 
@@ -205,28 +227,40 @@ Select the files first, then:
 **Copy and Move always send files to the folder that is open in the other pane.** So before you copy,
 open the folder you want the files to go to in the other pane.
 
+Copy and Move ask first, for example *"Copy 'music-demo.nex' to Next D:/GAMES?"*. Check the destination
+and click **OK** (or press **Enter**).
+
+> **Note:** the PC app is fully drag-and-drop capable. You can drag files between the PC and Next
+> panes in the app. You can also drag files to and from the app and Windows File Explorer. This is
+> covered in [section 7](#7-worked-examples), Examples 5 and 6.
+
 ---
 
 ## 6. Finding your way around the Next app
 
-```
- NXFT 0.9.7 | Connected
- Next  C:/GAMES                          PC   C:\Spectrum\Games
-   <DIR> ..                                 <DIR> Arcade
-         MYGAME.TAP      48K                      newgame.tap      52K
-         ...                                      ...
- ENT open  DEL up  SPC sel  All  Copy  Move  Rename  mKdir  Delete  reFresh  X stop  O:skip
-```
+This is the Next app during [Example 3](#example-3-fetch-a-file-from-the-pc-to-the-next-working-at-the-next):
+two files marked on the PC are being fetched into the Next's `D:/GAMES` folder.
 
-- **Left pane:** the Next.
-- **Right pane:** the PC. (This is the other way round from the PC app.)
-- **Top line:** the NXFT version and the connection state.
-- **Above each pane:** which machine it is, and the folder you are in. `(drives)` means you are looking
-  at the list of drives.
-- **Bottom line:** a reminder of the keys. The capital letter in each word is the key to press
-  (for example **K** for mKdir).
+![The Next app, with numbered areas](images/next-app.png)
 
-The pane you are working in is the brighter one.
+| | Area | What it is for |
+|---|---|---|
+| **(1)** | Top line | The NXFT version, the connection state (**Connected**), and the PC's address and name. On the right: how much data has come in and gone out, and the error count. |
+| **(2)** | Next pane heading | **Next** and the folder open in the left pane, here `D:/GAMES`. `(drives)` means you are looking at the list of drives. |
+| **(3)** | PC pane heading | **PC** and the folder open in the right pane, here `C:\Spectrum\Games`. The pane you are working in has the brighter heading; here it is the PC pane. |
+| **(4)** | Next pane (left) | The files on the Next. Folders are white and marked `<DIR>`; files show their size. The grey bar is where the highlight will be when you switch back to this pane. |
+| **(5)** | Highlight | The bright cyan bar is the file you are on. Its red writing means it is also marked. |
+| **(6)** | Marked file | Files marked with **SPACE** are shown in yellow. **C** and **M** work on the marked files, or on the highlighted file if nothing is marked. |
+| **(7)** | Item count | How many items each pane holds, and how many are marked (and their total size). |
+| **(8)** | Job line | The copy that is running: job number, files done, percentage, a progress bar and the file being copied. |
+| **(9)** | Message line | The latest message, for example *"Job 1 queued on the PC"*. Errors appear here in red. |
+| **(10)** | Key line | A reminder of the keys. The capital letter in each word is the key to press (for example **K** for mKdir). |
+| **(11)** | If a file exists | What happens when a copied file already exists: **skip**, **over** or **both**. Press **O** to change it ([section 9.3](#93-when-a-file-already-exists)). |
+
+The **left pane is the Next** and the **right pane is the PC**. This is the other way round from the
+PC app.
+
+Sizes are shown in bytes up to 99999, then in K, then in M (so a 48K game shows as `49179`).
 
 ### Moving around
 
@@ -272,21 +306,21 @@ These examples use the same files throughout so you can follow along. Before you
 
 1. On the PC, make a folder **`C:\Spectrum\Games`** and put a game file in it, for example
    **`C:\Spectrum\Games\newgame.tap`**.
-2. On the Next, the examples use a folder called **`C:/GAMES`**. If you do not have one, Example 1 shows
+2. On the Next, the examples use a folder called **`D:/GAMES`**. If you do not have one, Example 1 shows
    you how to make it.
 3. Make sure the PC and Next are connected ([section 4](#4-connecting-the-pc-and-the-next)).
 
 ### Example 1: Send a file from the PC to the Next (working at the PC)
 
-**Goal:** copy `C:\Spectrum\Games\newgame.tap` on the PC to `C:/GAMES` on the Next.
+**Goal:** copy `C:\Spectrum\Games\newgame.tap` on the PC to `D:/GAMES` on the Next.
 
 **Choose where it goes (right-hand pane, the Next):**
 
-1. In the **right-hand pane**, double-click the Next's **`C:`** drive.
+1. In the **right-hand pane**, double-click the Next's **`D:`** drive.
 2. If you can see a folder called **`GAMES`**, double-click it and skip to step 5.
 3. If not, click once in the right-hand pane's file list, then press **F7** (or click **New folder**).
    Type **`GAMES`** and press **Enter**.
-4. Double-click the new **`GAMES`** folder. The path bar now reads **`C: > GAMES`**.
+4. Double-click the new **`GAMES`** folder. The path bar now reads **`D: > GAMES`**.
 
 **Choose what to send (left-hand pane, the PC):**
 
@@ -297,18 +331,19 @@ These examples use the same files throughout so you can follow along. Before you
 **Send it:**
 
 7. Press **F5** (or click **Copy**).
-8. Watch the **Transfers** tab at the bottom: a progress bar shows how far it has got and how fast it
+8. A box asks *"Copy 'newgame.tap' to Next D:/GAMES?"*. Click **OK**.
+9. Watch the **Transfers** tab at the bottom: a progress bar shows how far it has got and how fast it
    is going. The Next's screen shows the progress too.
-9. When it finishes, the right-hand pane refreshes and **`newgame.tap`** appears in **`C: > GAMES`**.
+10. When it finishes, the right-hand pane refreshes and **`newgame.tap`** appears in **`D: > GAMES`**.
 
-The file is now on the Next at **`C:/GAMES/newgame.tap`**.
+The file is now on the Next at **`D:/GAMES/newgame.tap`**.
 
 > **Shortcut:** instead of steps 6 and 7, you can drag **`newgame.tap`** from the left pane and drop
 > it on the right pane.
 
 ### Example 2: Fetch a file from the Next to the PC (working at the PC)
 
-**Goal:** copy `C:/GAMES/MYGAME.TAP` from the Next into `C:\Spectrum\Games` on the PC.
+**Goal:** copy `D:/GAMES/MYGAME.TAP` from the Next into `C:\Spectrum\Games` on the PC.
 (Use any file you already have on the Next in place of `MYGAME.TAP`.)
 
 **Choose where it goes (left-hand pane, the PC):**
@@ -318,19 +353,20 @@ The file is now on the Next at **`C:/GAMES/newgame.tap`**.
 
 **Choose what to fetch (right-hand pane, the Next):**
 
-2. In the **right-hand pane**, open the Next's **`C:`** drive, then **`GAMES`**.
+2. In the **right-hand pane**, open the Next's **`D:`** drive, then **`GAMES`**.
 3. Click **`MYGAME.TAP`** once to select it.
 
 **Fetch it:**
 
 4. Press **F5** (or click **Copy**).
-5. Watch the **Transfers** tab. When it finishes, **`MYGAME.TAP`** appears in the left-hand pane.
+5. A box asks *"Copy 'MYGAME.TAP' to PC C:\Spectrum\Games?"*. Click **OK**.
+6. Watch the **Transfers** tab. When it finishes, **`MYGAME.TAP`** appears in the left-hand pane.
 
 The file is now on the PC at **`C:\Spectrum\Games\MYGAME.TAP`**. The original stays on the Next.
 
 ### Example 3: Fetch a file from the PC to the Next (working at the Next)
 
-**Goal:** copy `C:\Spectrum\Games\newgame.tap` from the PC into `C:/GAMES` on the Next, using only the
+**Goal:** copy `C:\Spectrum\Games\newgame.tap` from the PC into `D:/GAMES` on the Next, using only the
 Next's keyboard.
 
 Check the PC app is running (it does the copying) and that the Next shows **Connected** on its top line.
@@ -338,9 +374,9 @@ Check the PC app is running (it does the copying) and that the Next shows **Conn
 **Choose where it goes (left pane, the Next):**
 
 1. Press **Left** to make sure the **left pane** (Next) is the bright one.
-2. If the pane shows `(drives)`, move the highlight to **`C:`** and press **ENTER**.
-   If it is already in another folder, press **DELETE** until you reach `(drives)`, then open **`C:`**.
-3. Move the highlight to **`GAMES`** and press **ENTER**. The heading now reads **`Next C:/GAMES`**.
+2. If the pane shows `(drives)`, move the highlight to **`D:`** and press **ENTER**.
+   If it is already in another folder, press **DELETE** until you reach `(drives)`, then open **`D:`**.
+3. Move the highlight to **`GAMES`** and press **ENTER**. The heading now reads **`Next D:/GAMES`**.
 
 **Choose what to fetch (right pane, the PC):**
 
@@ -357,11 +393,11 @@ Check the PC app is running (it does the copying) and that the Next shows **Conn
 9. When it finishes, the Next shows **"Job 1 done: 1 file(s)"** and both panes refresh.
    **`newgame.tap`** is now in the left pane.
 
-The file is now on the Next at **`C:/GAMES/newgame.tap`**. You can quit NXFT and load it as usual.
+The file is now on the Next at **`D:/GAMES/newgame.tap`**. You can quit NXFT and load it as usual.
 
 ### Example 4: Send a file from the Next to the PC (working at the Next)
 
-**Goal:** copy `C:/GAMES/MYGAME.TAP` from the Next into `C:\Spectrum\Games` on the PC, using only the
+**Goal:** copy `D:/GAMES/MYGAME.TAP` from the Next into `C:\Spectrum\Games` on the PC, using only the
 Next's keyboard.
 
 **Choose where it goes (right pane, the PC):**
@@ -372,7 +408,7 @@ Next's keyboard.
 **Choose what to send (left pane, the Next):**
 
 3. Press **Left** to switch to the **left pane** (Next).
-4. Open **`C:`**, then **`GAMES`**, so the heading reads **`Next C:/GAMES`**.
+4. Open **`D:`**, then **`GAMES`**, so the heading reads **`Next D:/GAMES`**.
 5. Move the highlight onto **`MYGAME.TAP`**.
    To send several files, press **SPACE** on each one to mark it.
 
@@ -386,13 +422,13 @@ The file is now on the PC at **`C:\Spectrum\Games\MYGAME.TAP`**.
 
 ### Example 5: Drag a file from the PC app into a Windows folder
 
-**Goal:** copy `C:/GAMES/MYGAME.TAP` from the Next straight into a normal Windows folder or onto the
+**Goal:** copy `D:/GAMES/MYGAME.TAP` from the Next straight into a normal Windows folder or onto the
 desktop, without going through the left-hand pane.
 
 1. On the PC, open **File Explorer** and go to the folder you want, for example **`C:\Spectrum\Backup`**
    (make it first if you need to).
 2. Arrange the windows so you can see **both** the NXFT window and the File Explorer window.
-3. In NXFT's **right-hand pane**, open the Next's **`C:`** drive, then **`GAMES`**.
+3. In NXFT's **right-hand pane**, open the Next's **`D:`** drive, then **`GAMES`**.
 4. Press and hold the left mouse button on **`MYGAME.TAP`**.
 5. Still holding the button, move the mouse over the **File Explorer** window (or the desktop).
 6. A small window called **"Copying from the Next"** appears with a progress bar. **Keep holding the
@@ -411,11 +447,11 @@ Good to know:
 
 ### Example 6: Drag files from Windows into the PC app
 
-1. Open the destination folder in one of NXFT's panes, for example the Next's **`C:/GAMES`** in the
+1. Open the destination folder in one of NXFT's panes, for example the Next's **`D:/GAMES`** in the
    right-hand pane.
 2. In **File Explorer**, select the files you want, for example in **`C:\Spectrum\Games`**.
 3. Drag them from Explorer and drop them on NXFT's **right-hand pane**.
-4. They are copied to **`C:/GAMES`** on the Next. The Transfers tab shows the progress.
+4. They are copied to **`D:/GAMES`** on the Next. The Transfers tab shows the progress.
 
 To drop into a particular folder in the pane, drop the files directly on that folder's name.
 
@@ -460,9 +496,9 @@ When you get a new `NXFT.NEX`, you do not need the card reader any more:
 
 1. Put the new **`NXFT.NEX`** somewhere on the PC, for example **`C:\NXFT\NXFT.NEX`**.
 2. Connect as normal ([section 4](#4-connecting-the-pc-and-the-next)).
-3. In the PC app, open **`C:\NXFT`** in the left pane and **`C:/NXFT`** (the Next's `C:` drive, folder
+3. In the PC app, open **`C:\NXFT`** in the left pane and **`D:/NXFT`** (the Next's `D:` drive, folder
    `NXFT`) in the right pane.
-4. Copy **`NXFT.NEX`** across (**F5**) and choose **Overwrite** when asked.
+4. Copy **`NXFT.NEX`** across (**F5**, then **OK**) and choose **Overwrite** when asked.
 5. On the Next, quit NXFT (**BREAK**, **Y**) and start it again. The top line shows the new version.
 
 ### Odd file names
@@ -540,7 +576,7 @@ the choices. The current choice is shown at the end of the key line at the botto
 ### 9.4 The Next settings file (optional)
 
 NXFT keeps a small settings file on the Next called **`NXFT.CFG`**, in the **`SYS`** folder of the
-drive NXFT runs from (usually **`C:/SYS/NXFT.CFG`**). It writes this file by itself,
+drive NXFT runs from (usually **`D:/SYS/NXFT.CFG`**). It writes this file by itself,
 and **most people never need to touch it**. You might use it if:
 
 - The Next cannot find the PC by itself. NXFT saves the address you type with **P** here, so you only
@@ -613,7 +649,7 @@ NXFT remembers the address, so next time it connects by itself.
 |---|---|
 | The Next shows a Wi-Fi error as soon as NXFT starts | Set up Wi-Fi in NextZXOS first (section 2), then start NXFT again. |
 | *"Link lost"* and it does not come back | The PC app may have been closed, or the PC has gone to sleep. Start the PC app again; the Next reconnects by itself. |
-| The Next freezes when NXFT starts | Add the line `drives=CD` to `C:/SYS/NXFT.CFG` (use the drive letters you really have). You will need the card reader to do this the first time. |
+| The Next freezes when NXFT starts | Add the line `drives=CD` to `D:/SYS/NXFT.CFG` (use the drive letters you really have). You will need the card reader to do this the first time. |
 | *"Open a destination folder in the other pane first"* (Next) | The other pane is showing the list of drives. Open a drive or folder there first. |
 | *"Not connected to the PC"* (Next) | Wait for **Connected** on the top line, or check the PC app is running. |
 | A copy seems stuck | Big files take minutes (section 10). Check the speed shown in the Transfers tab. To stop it, click **Cancel** on the PC or press **X** on the Next. |
@@ -667,3 +703,13 @@ Send the files **`app.log`** and **`perf.log`** from that folder along with a de
 | If file exists: skip / over / both | **O** |
 | Enter PC address | **P** |
 | Quit | **BREAK**, then **Y** |
+
+---
+
+## 13. Document history
+
+Each new version of this guide lists its changes here, newest first.
+
+| Version | Published | Changes since the previous version |
+|---|---|---|
+| 1.0 | 1 December 2026 | First published version. |
