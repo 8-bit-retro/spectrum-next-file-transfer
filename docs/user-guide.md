@@ -25,7 +25,7 @@ builds on the one before.
 <div class="docinfo">
 <table>
 <tr><td>Document version</td><td>1.0, published 1 December 2026 (see <a href="#13-document-history">Document history</a>)</td></tr>
-<tr><td>Applies to</td><td>Next app <code>NXFT.NEX</code> 0.9.7 and PC app <code>NextTransfer.exe</code> 0.1.0</td></tr>
+<tr><td>Applies to</td><td>Next app <code>NXFT.NEX</code> 0.9.8 and PC app <code>NextTransfer.exe</code> 0.1.0</td></tr>
 <tr><td>Reporting errors</td><td>Email <a href="mailto:hello@8-bit-retro.co.uk">hello@8-bit-retro.co.uk</a> with the subject <b>NXFT [your issue]</b></td></tr>
 </table>
 <p>Created by Tony Preston and the ubiquitous Claude.</p>
@@ -576,7 +576,8 @@ the choices. The current choice is shown at the end of the key line at the botto
 ### 9.4 The Next settings file (optional)
 
 NXFT keeps a small settings file on the Next called **`NXFT.CFG`**, in the **`SYS`** folder of the
-drive NXFT runs from (usually **`D:/SYS/NXFT.CFG`**). It writes this file by itself,
+drive NXFT runs from (usually **`D:/SYS/NXFT.CFG`**; if NXFT runs from somewhere else, such as the GetIt
+download folder, it still finds the file in `D:/SYS` or `C:/SYS`). It writes this file by itself,
 and **most people never need to touch it**. You might use it if:
 
 - The Next cannot find the PC by itself. NXFT saves the address you type with **P** here, so you only
@@ -649,7 +650,7 @@ NXFT remembers the address, so next time it connects by itself.
 |---|---|
 | The Next shows a Wi-Fi error as soon as NXFT starts | Set up Wi-Fi in NextZXOS first (section 2), then start NXFT again. |
 | *"Link lost"* and it does not come back | The PC app may have been closed, or the PC has gone to sleep. Start the PC app again; the Next reconnects by itself. |
-| The Next freezes when NXFT starts | Add the line `drives=CD` to `D:/SYS/NXFT.CFG` (use the drive letters you really have). You will need the card reader to do this the first time. |
+| The Next freezes when NXFT starts, on *"Scanning X:"* | Add a `drives=` line to `D:/SYS/NXFT.CFG` that leaves out that letter (for example `drives=CD`). You will need the card reader to do this the first time. |
 | *"Open a destination folder in the other pane first"* (Next) | The other pane is showing the list of drives. Open a drive or folder there first. |
 | *"Not connected to the PC"* (Next) | Wait for **Connected** on the top line, or check the PC app is running. |
 | A copy seems stuck | Big files take minutes (section 10). Check the speed shown in the Transfers tab. To stop it, click **Cancel** on the PC or press **X** on the Next. |
