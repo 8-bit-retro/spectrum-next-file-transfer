@@ -142,13 +142,16 @@ climbs the ladder again without reconnecting; it is greyed out while a transfer 
 
 ## 7. Settings file on the Next (optional)
 
-NXFT saves what it learns in a small text file, `NXFT.CFG`, in the `SYS` folder of the Next's SD card.
+NXFT saves what it learns in a small text file, `NXFT.CFG`, in the `SYS` folder of the drive NXFT runs from
+(`D:/SYS/NXFT.CFG` on a KS3, `C:/SYS/NXFT.CFG` on a KS1 or KS2). If it is not there, for example when
+NXFT is started from the GetIt download folder, NXFT looks in `D:/SYS` and then `C:/SYS`, and keeps saving to the
+file it found.
 You rarely need to touch it. Each line is optional:
 
 ```
 ip=192.168.1.10     the PC's address, if automatic finding fails
 port=2350
-drives=CD           only offer these drive letters
+drives=CD           only offer these drive letters (default: every mapped drive except M:)
 baud=921600         last link speed the PC confirmed (written by NXFT)
 txpace=64,300       experimental (0.9.4): send in 64-byte blocks, 300 microsecond gap after each
 flow=1              experimental (0.9.4): hardware flow control above 115200 (1 = RTS, 3 = RTS+CTS)
@@ -160,8 +163,9 @@ an issue 5 board, so leave them out unless asked to try them. `sleep` takes effe
 link speed change. At start-up NXFT shows the ESP's own sleep mode (e.g. `+SLEEP:2`). NXFT re-reads the file as soon as the PC copies a new `NXFT.CFG` over it, and shows the active
 options as "Options: ..." on the message row. If `flow=` makes the link hang, delete that line.
 
-If the Next freezes when NXFT starts, set `drives=CD` (or whichever letters you really use) so that it
-does not probe floppy-style drive letters that do not exist.
+At start-up NXFT asks NextZXOS which drive letters are mapped and offers those, from C: to P:. The RAM disk
+`M:` is offered only if `drives=` lists it. While it reads the drives, the start-up screen shows which drive it
+is on. If it stops on one drive, add `drives=` without that letter.
 
 ## 8. Troubleshooting
 
@@ -170,7 +174,7 @@ does not probe floppy-style drive letters that do not exist.
 | PC says "Waiting for a Next" and the Next cannot connect | Check Windows Firewall allowed the app on private networks. Check both are on the same router. Press **P** on the Next and enter the PC's IP. |
 | Next shows a Wi-Fi error at start-up | Set up Wi-Fi in NextZXOS first, then run NXFT again. |
 | "Link lost" | The PC app was closed or Wi-Fi dropped. Start the PC app again. The Next reconnects by itself. |
-| Next freezes at start-up | Add `drives=CD` to `NXFT.CFG` (section 7). |
+| Next freezes at start-up on "Scanning X:" | Add `drives=` without that letter to `NXFT.CFG` (section 7). |
 | Free space shows 0 on a Next drive | Known limitation. Transfers still work. |
 | Copied files show today's date instead of the original | Known limitation: original file dates are not yet carried across on every route. |
 | Transfer seems stuck | Large files take minutes (section 6). Look at the speed in the transfer queue. Press **X** on the Next, or Cancel on the PC, to stop. |

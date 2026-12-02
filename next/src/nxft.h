@@ -6,6 +6,7 @@
  *   0x4000-0x41FF  CRC-16 tables (built by crc16_init)   ULA screen memory: the ULA display is off,
  *   0x4200-0x5306  tx_frame                                and slot 2 never changes, so this counts
  *   0x5310-0x57DF  ui.c buffers (U_* below)                as main RAM (t_put strings may live here)
+ *   0x57E0-0x57F1  IDE_DOS_MAPPING buffer (P3_MAPBUF)
  *   0x5800-0x5AFF  temporary stack for M_P3DOS calls (TEMP_SP)
  *   0x5C00-        system variables (ROM IM1 handler: FRAMES)
  *   0x6000-0x7FFF  MMU slot 3: our "work page" (layout below). The pane store pages and page 11
@@ -20,7 +21,7 @@
 
 #include <stdint.h>
 
-#define NXFT_APP_VERSION   "NXFT.NEX 0.9.7"
+#define NXFT_APP_VERSION   "NXFT.NEX 0.9.8"
 #define PROTO_VERSION      1
 #define TCP_PORT_DEFAULT   2350
 #define DISCOVERY_PORT     2351
@@ -94,6 +95,7 @@
 #define U_MSG       0x5740               /* 80 */
 #define U_ASK       0x5790               /* 80 */
 #define U_END       0x57E0
+#define P3_MAPBUF   0x57E0               /* fs.c IDE_DOS_MAPPING description buffer (18, to 0x57F1) */
 #define RX_FRAME    0x6000               /* 4 + MAX_PAYLOAD + 2 = 4358 bytes */
 #define CRC32_TAB   0x6400               /* crc.asm: 1 KiB CRC-32 table inside RX_FRAME, only while a request runs */
 #define W_HPATH     0x7110               /* 4 x 256: open handle paths */
@@ -263,7 +265,7 @@ uint8_t esp_baud_valid(uint32_t baud);        /* a ladder rate */
 uint8_t esp_set_baud(uint32_t baud);          /* leaves/re-enters transparent mode; 0 = ESP lost (link must be dropped) */
 
 /* ---- cfg.c ---- */
-extern char cfg_drives[17];                   /* "drives=" letters, empty = probe C..P */
+extern char cfg_drives[17];                   /* "drives=" letters, empty = all mapped C..P except M */
 extern uint32_t cfg_baud;                     /* "baud=": last confirmed link rate, 0 = none */
 extern uint16_t cfg_pace_n, cfg_pace_us;       /* "txpace=<bytes>,<us>": paced TX, 0 = off */
 extern uint8_t cfg_flow;                       /* "flow=0..3": ESP flow control above 115200, 0 = off */
@@ -323,6 +325,7 @@ uint8_t fs_list(const char *path, uint16_t offset, uint8_t *out, uint16_t *len);
 uint8_t fs_stat(const char *path, uint8_t *out, uint16_t *len);
 void fs_list_reset(void);
 void fs_scan_drives(void);                    /* start-up: existence + free space, cached */
+uint8_t fs_drive_ok(uint8_t letter) __z88dk_fastcall;   /* NextZXOS has the letter mapped (safe to open) */
 uint16_t p3_set_message(uint16_t alert) __z88dk_fastcall;   /* 0 = no ALERT prompts; returns old */
 const char *err_text(uint8_t code);
 

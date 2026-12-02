@@ -1,9 +1,10 @@
 /*
- * NXFT - NXFT.CFG in /SYS on the drive NXFT runs from (falls back to C:/SYS).
+ * NXFT - NXFT.CFG in /SYS on the drive NXFT runs from, else D:/SYS, else C:/SYS (first found;
+ * saves rewrite that file). Lettered paths are tried only if NextZXOS reports the drive mapped.
  * Format (text, all lines optional):
  *   ip=192.168.1.10     last known PC address, used when UDP discovery gets no reply
  *   port=2350
- *   drives=CDM          only these drive letters are offered (probing unmapped letters can hang)
+ *   drives=CDM          only these drive letters are offered (default: all mapped except M:)
  *   baud=921600         last link rate the PC confirmed (written by NXFT, offered to the PC in HELLO)
  *   txpace=64,300       experimental: replies go out in 64-byte blocks with a 300 us gap after each
  *   flow=1              experimental: ESP flow control above 115200 (AT+UART_CUR flag 1..3) + Next RTS/CTS
@@ -13,7 +14,18 @@
 #include <arch/zxn/esxdos.h>
 #include "nxft.h"
 
-static const char *const cfg_paths[2] = { "/SYS/NXFT.CFG", "C:/SYS/NXFT.CFG" };
+#define CFG_PATHS 3
+static const char *const cfg_paths[CFG_PATHS] = { "/SYS/NXFT.CFG", "D:/SYS/NXFT.CFG", "C:/SYS/NXFT.CFG" };
+static uint8_t cfg_found = CFG_PATHS;   /* index of the file last read; CFG_PATHS = none */
+
+/* Open cfg_paths[i], skipping a drive letter NextZXOS has not mapped (opening one never returns). */
+static uint8_t cfg_open(uint8_t i, uint8_t mode)
+{
+    const char *p = cfg_paths[i];
+    if (p[1] == ':' && !fs_drive_ok((uint8_t)p[0]))
+        return 0xFF;
+    return esx_f_open(p, mode);
+}
 
 static char cfg_ip[16];
 static char cfg_port[6];
@@ -71,10 +83,13 @@ void cfg_read(void)
     cfg_pace_n = cfg_pace_us = 0;
     cfg_flow = 0;
     cfg_sleep = CFG_UNSET;
-    for (i = 0, h = 0xFF; i < 2 && h == 0xFF; ++i)
-        h = esx_f_open(cfg_paths[i], ESX_MODE_R | ESX_MODE_OPEN_EXIST);
-    if (h == 0xFF)
+    for (i = 0, h = 0xFF; i < CFG_PATHS && h == 0xFF; ++i)
+        h = cfg_open(i, ESX_MODE_R | ESX_MODE_OPEN_EXIST);
+    if (h == 0xFF) {
+        cfg_found = CFG_PATHS;
         return;
+    }
+    cfg_found = i - 1;
     n = esx_f_read(h, buf, sizeof buf - 1);
     esx_f_close(h);
     if (n > sizeof buf - 1)
@@ -190,8 +205,12 @@ void cfg_save(const uint8_t *ip, uint16_t port)
         p = str_cpy(p, "\r\n");
     }
 
-    for (i = 0, h = 0xFF; i < 2 && h == 0xFF; ++i)
-        h = esx_f_open(cfg_paths[i], ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
+    /* Rewrite the file that was read, so a second copy never shadows it; else create the first that opens. */
+    h = 0xFF;
+    if (cfg_found < CFG_PATHS)
+        h = cfg_open(cfg_found, ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
+    for (i = 0; i < CFG_PATHS && h == 0xFF; ++i)
+        h = cfg_open(i, ESX_MODE_W | ESX_MODE_OPEN_CREAT_TRUNC);
     if (h == 0xFF)
         return;
     esx_f_write(h, buf, (uint16_t)(p - buf));
