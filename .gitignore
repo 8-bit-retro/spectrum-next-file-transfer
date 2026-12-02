@@ -7,3 +7,4 @@ next/build/
 *.nex
 !next/dist/*.nex
 pc/publish/
+dist/
