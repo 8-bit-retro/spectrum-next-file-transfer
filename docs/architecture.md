@@ -74,8 +74,8 @@ in through a delegate or interface.
 | `esp.c` | AT command layer: probe, hard reset, `ATE0`, `CIFSR`, UDP discovery, TCP connect, transparent mode |
 | `proto.c` | Frame receive/transmit, NAK on CRC failure |
 | `rpc.c` | One handler per request type, 4 file handles, last-reply cache for idempotent retries |
-| `fs.c` | esxDOS / NextZXOS file calls: drives, paged LFN listing, stat, mkdir, delete, rename; errno → protocol error code |
-| `cfg.c` | Reads and writes `/SYS/NXFT.CFG` |
+| `fs.c` | esxDOS / NextZXOS file calls: drives (only letters IDE_DOS_MAPPING reports mapped), paged LFN listing, stat, mkdir, delete, rename; errno → protocol error code |
+| `cfg.c` | Reads and writes `NXFT.CFG`: `/SYS` on the current drive, else `D:/SYS`, else `C:/SYS` |
 | `upcall.c` | Builds Next → PC upcalls (PC listing, JOB, PC mkdir/delete/rename) |
 | `ui.c` | Two panes, key handling, prompts, resumable Next-side SD tasks |
 | `tile.c`, `kbd.c` | Hardware tilemap text mode (80×32); keyboard matrix scan and queue |

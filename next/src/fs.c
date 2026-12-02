@@ -143,6 +143,58 @@ static void fmt_secs(char *p, uint16_t frames)
     *p = 0;
 }
 
+/*
+ * NextZXOS IDE_DOS_MAPPING ($00F7) through M_P3DOS: L = drive letter, BC = 18-byte description buffer
+ * (must lie in 0x4000-0xBFE0: P3_MAPBUF; BSS is above 0xBFE0).
+ * Returns MAP_YES / MAP_NO, or MAP_FAIL if the call is unavailable (e.g. esxDOS in an emulator).
+ */
+#define MAP_NO   0
+#define MAP_YES  1
+#define MAP_FAIL 0xFF
+
+static uint8_t drive_mapping(uint8_t letter) __z88dk_fastcall __naked
+{
+    (void)letter;
+    __asm
+        ld (_saved_sp),sp
+        ld sp,TEMP_SP
+        ld h,0
+        ld bc,P3_MAPBUF
+        exx                     ; H'L' = letter, B'C' = buffer
+        ld de,0x00F7
+        ld c,7
+        rst 0x08
+        defb 0x94
+        ld sp,(_saved_sp)       ; flags kept: Fc = 0 failed, Fz = 1 not mapped
+        ld l,0xFF
+        ret nc
+        ld l,0
+        ret z
+        inc l
+        ret
+    __endasm;
+}
+
+/* Safe to touch: mapped, or C:/D: when the mapping cannot be read (an unmapped letter never returns). */
+uint8_t fs_drive_ok(uint8_t letter) __z88dk_fastcall
+{
+    uint8_t m = drive_mapping(letter);
+    if (m == MAP_FAIL)
+        return letter == 'C' || letter == 'D';
+    return m;
+}
+
+static uint8_t drive_wanted(uint8_t letter)
+{
+    if (cfg_drives[0]) {
+        if (!strchr(cfg_drives, letter) && !strchr(cfg_drives, letter + 32))
+            return 0;
+    } else if (letter == 'M') {
+        return 0;               /* RAM disk: only when listed in "drives=" */
+    }
+    return fs_drive_ok(letter);
+}
+
 void fs_scan_drives(void)
 {
     static char root[] = "A:/";
@@ -154,15 +206,16 @@ void fs_scan_drives(void)
 
     drive_count = 0;
     s = str_cpy(summary, "Drives");
-    /* A: and B: are +3DOS floppy letters: probing them on real hardware never returns.
-       NXFT.CFG "drives=" restricts the probe to known letters. */
+    /* A: and B: are +3DOS floppy letters: probing them on real hardware never returns. Other letters
+       are probed only if NextZXOS reports them mapped (and, if set, listed in NXFT.CFG "drives="). */
     for (letter = 'C'; letter <= 'P'; ++letter) {
-        if (cfg_drives[0] && !strchr(cfg_drives, letter) && !strchr(cfg_drives, letter + 32))
+        if (!drive_wanted(letter))
             continue;
         root[0] = letter;
         p = str_cpy(line, "Scanning ");
         str_cpy(p, root);
         scr_event(line);
+        t_put(ROWS / 2 + 1, 0, C_NORMAL, line, COLS);   /* the UI is not up yet: show a stall */
 
         t0 = FRAMES;
         h = esx_f_opendir(root);
