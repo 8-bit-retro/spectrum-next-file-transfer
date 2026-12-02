@@ -94,7 +94,7 @@ phase 7.
 | `proto.c` | frame RX/TX, NAK on CRC failure |
 | `rpc.c` | all §3 requests, 4 handles, seq-reply cache; `SET_BAUD` → Unsupported (phase 6); aborted writes are unlinked |
 | `fs.c` | DRIVES / LIST (LFN, paged) / STAT encoders over z88dk `esxdos.h`; errno → §6 codes |
-| `cfg.c` | `/SYS/NXFT.CFG` on the current drive, fallback `C:/SYS/NXFT.CFG` |
+| `cfg.c` | `/SYS/NXFT.CFG` on the current drive, then `D:/SYS`, then `C:/SYS` (lettered paths only if mapped); saves rewrite the file read |
 | `screen.c` | ROM-font text screen, own keyboard matrix scan |
 | `main.c` | 28 MHz (nextreg 0x07 restored on exit), `ei` (FRAMES timing; IY reserved so IM1 is safe), connect/serve loop |
 
@@ -111,8 +111,8 @@ after 10 s, partial file removed; BREAK exits. 0 CRC errors, 0 retries throughou
 
 **Hardware findings:**
 - Probing `A:`/`B:` (+3DOS floppy letters) or an unmapped letter (e.g. `E:`) with F_OPENDIR never returns,
-  even with ALERT prompts disabled (DOS_SET_MESSAGE via M_P3DOS). Workaround: `drives=CD` in `NXFT.CFG`
-  limits the start-up scan. A proper fix needs a mapping query (IDE_DOS_MAPPING $00F7?), unverified.
+  even with ALERT prompts disabled (DOS_SET_MESSAGE via M_P3DOS). Fixed in 0.9.8: the scan asks
+  IDE_DOS_MAPPING ($00F7) first and skips unmapped letters (see "Start-up hang from GetIt" below).
 - F_STAT fails on directories under NextZXOS: STAT falls back to finding the leaf in its parent's listing.
 - F_GETFREE with a drive letter in A returns 0, so free space shows 0.
 - F_GETFREE / probing can be slow, so drives are scanned once at start-up and cached.
@@ -709,6 +709,23 @@ left out. B2: no 0-byte losses (16 `PcDrives` upcalls answered).
 - **WPF app (Debug):** the user's stored `MaxBaud` 2000000 was migrated to 460800 (`SettingsVersion` 1); negotiated
   460,800 at once; `D:/NXFT/bench1m.bin` → `C:\Temp\NXFT-test` in 39.8 s = 25.7 KB/s, 0 resumes, SHA-256 OK.
 - Not yet done: issue 4 / issue 2 boards.
+
+### Start-up hang from GetIt (2026-12-02, NXFT 0.9.8, verified on hardware)
+
+Run from the GetIt download folder, 0.9.7 stopped on "reading drives...". `/SYS/NXFT.CFG` resolved to a drive
+without the file, the `C:/SYS` fallback had none either (on a KS3 it lives in `D:/SYS`), so there was no `drives=`
+line and the scan probed every letter C..P; F_OPENDIR on an unmapped letter never returns.
+
+- **`fs.c` `drive_mapping`:** NextZXOS IDE_DOS_MAPPING ($00F7) through M_P3DOS (C=7, TEMP_SP): L = letter,
+  BC = 18-byte buffer `P3_MAPBUF` (0x57E0, must be in 0x4000–0xBFE0; BSS is above). Fc=1/Fz=1 = not mapped.
+  `fs_drive_ok` = mapped; if the call fails (no NextZXOS) only C: and D: count. The scan probes letters that are
+  mapped and, if `drives=` is set, listed; without `drives=` M: (RAM disk) is skipped (user decision).
+- **`cfg.c`:** paths `/SYS`, `D:/SYS`, `C:/SYS`, lettered ones opened only if `fs_drive_ok`; `cfg_save` rewrites
+  the file it read (`cfg_found`) before trying the list, so a second copy never shadows the first.
+- Start-up screen shows "Scanning X:" / "Free space X:" under the version line, so a stall names the letter.
+- Stack room after the change: 504 bytes (build minimum 400).
+- **Hardware (2026-12-02):** all NXFT files removed from the Next, 0.9.8 fetched with GetIt and run from its
+  download folder on C: with no `NXFT.CFG` anywhere: start-up completed and the app worked.
 
 ## Environment notes
 
