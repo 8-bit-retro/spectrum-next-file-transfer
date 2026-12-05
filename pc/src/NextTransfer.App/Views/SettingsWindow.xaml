@@ -48,11 +48,19 @@
             <TextBlock Text="Theme" Width="130" VerticalAlignment="Center" />
             <ComboBox ItemsSource="{Binding Themes}" SelectedItem="{Binding Theme}" Width="140" />
         </StackPanel>
-        <CheckBox Content="Show hidden and system files" IsChecked="{Binding ShowHiddenFiles}" Margin="0,0,0,20" />
+        <CheckBox Content="Show hidden and system files" IsChecked="{Binding ShowHiddenFiles}" Margin="0,0,0,16" />
 
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="OK" MinWidth="80" Margin="0,0,8,0" IsDefault="True" Click="OnOk" />
-            <Button Content="Cancel" MinWidth="80" IsCancel="True" />
-        </StackPanel>
+        <TextBlock Text="Updates" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <CheckBox Content="Check for a new version at start-up" IsChecked="{Binding CheckForUpdates}" Margin="0,0,0,4" />
+        <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,0,0,20"
+                   Text="Asks GitHub once for the latest release; nothing else is sent. A link appears at the bottom right when a newer version exists." />
+
+        <DockPanel LastChildFill="False">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="OK" MinWidth="80" Margin="0,0,8,0" IsDefault="True" Click="OnOk" />
+                <Button Content="Cancel" MinWidth="80" IsCancel="True" />
+            </StackPanel>
+            <TextBlock Style="{StaticResource MutedText}" Text="{Binding AppVersion, Mode=OneTime}" VerticalAlignment="Center" />
+        </DockPanel>
     </StackPanel>
 </Window>

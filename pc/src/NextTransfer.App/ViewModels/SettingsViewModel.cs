@@ -15,6 +15,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Theme = s.Theme;
         ShowHiddenFiles = s.ShowHiddenFiles;
         VerifyCrc = s.VerifyCrc;
+        CheckForUpdates = s.CheckForUpdates;
     }
 
     public static IReadOnlyList<int> ChunkSizes { get; } =
@@ -25,6 +26,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     public static IReadOnlyList<int> BaudRates { get; } = ProtocolConstants.BaudLadder;
 
     public static IReadOnlyList<ThemeChoice> Themes { get; } = Enum.GetValues<ThemeChoice>();
+
+    /// <summary>Shown in the window's footer, for bug reports.</summary>
+    public static string AppVersion { get; } = $"NextTransfer.exe {NextTransfer.Core.ReleaseVersion.Display(UpdateChecker.CurrentVersion)}";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PortError))]
@@ -48,6 +52,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool VerifyCrc { get; set; }
 
+    [ObservableProperty]
+    public partial bool CheckForUpdates { get; set; }
+
     public string? PortError => ParsedPort is null ? "Enter a port between 1 and 65535." : null;
 
     public int? ParsedPort => int.TryParse(TcpPort, out var p) && p is >= 1 and <= 65535 ? p : null;
@@ -63,6 +70,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.Theme = Theme;
         s.ShowHiddenFiles = ShowHiddenFiles;
         s.VerifyCrc = VerifyCrc;
+        s.CheckForUpdates = CheckForUpdates;
         return restart;
     }
 }

@@ -454,8 +454,7 @@ so "new connection without a switch" cannot be tested at 2 Mbaud.
 **Prior art:** ZXNextRemote 1.16 (jclauzel, itch.io; NextSync-based Next file tool over the ESP) reports the same:
 "During long or busy transfer sessions the ESP Wi-Fi link can occasionally drop"; "files over 10 MB may not transfer
 reliably". Its answer is also to wait for the reconnect and resume (at the file, not the byte). It lists hardware flow
-control on issue 5 as "pending validation" (we found it ignored). Forum question posted 2026-11-24:
-`docs/forum-esp-stall.md`.
+control on issue 5 as "pending validation" (we found it ignored). Forum question posted 2026-11-24.
 
 ## Phase 6f — Resume after link loss (2026-11-24, `NXFT.NEX` 0.9.6)
 
@@ -588,28 +587,20 @@ while a reply is awaited; `--no-stepdown` sets `AutoStepDown = false`. 10/10 has
 `AT+CIPSEND`) since phase 4 (plan.md): the UART carries the raw protocol stream both ways, so the Next needs no
 `+IPD,<n>:` parsing on receive and no `AT+CIPSEND=<n>` / `>` / `SEND OK` handshake per reply: least code, stack and
 latency on the Z80. It was chosen up front and **never measured against normal mode**; status.md listed normal mode as
-"considered, not taken" without a reason, and the Nexus 1.7 analysis (which uses normal mode only, ≤ 115200)
-recommended benching it first.
+"considered, not taken" without a reason.
 - Phase 6 traces put the Next→PC stall **inside transparent mode**: the ESP decides when to flush UART data to TCP
   (a full ~2920 B segment, or an idle gap), and that idle flush stops; it then flushes only when data arrives from the
   PC. In normal mode the Next states the length of every send and the ESP transmits it when complete — no idle-flush
   decision — so normal mode would most likely avoid the fault rather than work round it. Inference, untested.
-- Cost of normal mode: a Next send path that splits a 4103 B reply into ≤ 2048 B `CIPSEND`s (AT 1.2 limit, per the
-  Nexus analysis), and a `+IPD` parser on receive (the mode is per connection, both directions); a Next build with
+- Cost of normal mode: a Next send path that splits a 4103 B reply into ≤ 2048 B `CIPSEND`s (AT 1.2 limit), and a `+IPD` parser on receive (the mode is per connection, both directions); a Next build with
   ~521 B of stack left; an estimated 10–25 % below clean transparent throughput (handshake per send). Roughly a day.
-- Suggested first step if reopened: bench only the Next→PC READ reply via `AT+CIPSEND` at 2 Mbaud (Nexus idea 1).
+- Suggested first step if reopened: bench only the Next→PC READ reply via `AT+CIPSEND` at 2 Mbaud.
 
 **Deferred (user, 2026-11-23): 8 KiB chunks with a dedicated RX page.** Halves the READ request rate (kinder to the ESP)
 and the fixed cost per byte (model: +20–40 %). The user also wants to explore buffering in page RAM to "buffer better
 and minimise losses". Needs: RX frame in its own 8K page (8199 B > the work page's room beside 3.8 KB of path buffers),
 `MaxPayload` / `MaxChunkSize` raised on both sides, `tx_frame` (ULA area, ends 0x5306) also too small for 8 KiB READ
 replies. Other options considered and not taken: newer ESP AT firmware; ESP normal mode (`AT+CIPSEND=<len>`).
-
-**Nexus 1.7 analysis (2026-11-24, side session):** see [nexus-analysis.md](nexus-analysis.md). Nexus uses only
-ESP normal mode at ≤ 115200 and picks its baud from measured SD write latency. Its leading idea for NXFT is to
-reconsider normal mode, starting with a bench test of Next→PC READ replies via `AT+CIPSEND` at 2 Mbaud. Other
-ideas: time SD operations on the Next (CTC3) into PERF; a 2064-space flush before `AT`; wait for `WIFI GOT IP`
-after an ESP reset; step the speed back up after idle.
 
 ## Phase 7 — Polish (2026-11-24, `feature/phase7-polish`)
 
@@ -675,7 +666,7 @@ of the Debug app: listened on TCP 2350, Next reconnected, `D:/NXFT/bench1m.bin` 
 
 ### Baud comparison and drive-list fix (2026-11-25, issue 5, NXFT 0.9.7)
 
-Prompted by forum replies (forum-esp-stall.md): Simon Goodwin advised ≤ 460800. Bench: Next→PC, new 1 MiB random
+Prompted by forum replies: Simon Goodwin advised ≤ 460800. Bench: Next→PC, new 1 MiB random
 `D:/NXFT/bench1m.bin` (SHA-256 `51d302b9…`; PC copy in the session scratchpad), chunk 4096, settle 5, `--trace 8`,
 10 runs per rate. Session B1 ran 115200 → 460800 → 2 Mbaud; B2 (after the fix below) ran 2 Mbaud → 460800 → 115200.
 

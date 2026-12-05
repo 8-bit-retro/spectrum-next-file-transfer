@@ -17,12 +17,18 @@ on its own screen.
 
 ## 2. One-off set-up
 
+Download `NXFT-x.y.z.zip` from https://github.com/8-bit-retro/spectrum-next-file-transfer/releases/latest,
+unblock it (Properties → **Unblock**) and extract it. It holds `NextTransfer.exe`, `NXFT.NEX`, the user guide
+(PDF) and the licence.
+
 ### On the PC
 
 1. Copy **NextTransfer.exe** to any folder on the PC and start it. It is a single file and needs nothing else
    installed. The first start takes a few seconds longer while it unpacks itself (into `%TEMP%\.net`).
 2. If Windows Firewall asks whether to allow it, choose **Private networks** and allow. Without this the
    Next cannot find the PC.
+3. The exe is not code-signed, so SmartScreen may say *"Windows protected your PC"* at first start: choose
+   **More info** → **Run anyway**.
 
 ### On the Next
 
@@ -84,6 +90,10 @@ Good to know:
   Next reads its copy back from the card and both sides compare checksums. A file that does not match is copied
   once more; if it still does not match, the job stops with an error. It adds about 7 seconds per MB read on the
   Next. The queue shows how many files were verified.
+- **Check for a new version at start-up** (Settings, on by default): one request to GitHub's releases API when
+  the app starts, carrying nothing but the app's version in the User-Agent. If a newer release exists, the link
+  *NXFT x.y.z is available* appears at the right of the key bar and opens the release page. Offline or blocked,
+  nothing is shown and start-up is not delayed.
 
 ## 5. Using the Next
 

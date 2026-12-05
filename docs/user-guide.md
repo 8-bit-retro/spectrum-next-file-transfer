@@ -24,8 +24,8 @@ builds on the one before.
 
 <div class="docinfo">
 <table>
-<tr><td>Document version</td><td>1.0, published 1 December 2026 (see <a href="#13-document-history">Document history</a>)</td></tr>
-<tr><td>Applies to</td><td>Next app <code>NXFT.NEX</code> 0.9.8 and PC app <code>NextTransfer.exe</code> 0.1.0</td></tr>
+<tr><td>Document version</td><td>1.1, published 5 December 2026 (see <a href="#13-document-history">Document history</a>)</td></tr>
+<tr><td>Applies to</td><td>Next app <code>NXFT.NEX</code> 0.9.8 and PC app <code>NextTransfer.exe</code> 0.9.8</td></tr>
 <tr><td>Reporting errors</td><td>Email <a href="mailto:hello@8-bit-retro.co.uk">hello@8-bit-retro.co.uk</a> with the subject <b>NXFT [your issue]</b></td></tr>
 </table>
 <p>Created by Tony Preston and the ubiquitous Claude.</p>
@@ -76,7 +76,8 @@ Before you start, check you have all of these:
       offer both, so this is usually fine.
 - [ ] A way to put **one file on the Next's SD card the first time** (for example, an SD card reader on
       your PC). After that, NXFT can update itself.
-- [ ] The two NXFT files: **`NextTransfer.exe`** and **`NXFT.NEX`**.
+- [ ] The two NXFT files: **`NextTransfer.exe`** and **`NXFT.NEX`**. Both come in one download
+      ([section 3.1](#31-download-nxft)).
 
 > **Which Next do you have?** This guide is written for the **KS3** (Issue 5) Next, which has two SD cards: an
 > **internal** card that holds the operating system (drive **`C:`** on the Next) and an **external** card
@@ -93,14 +94,29 @@ Before you start, check you have all of these:
 
 You install each part once. It takes about five minutes.
 
-### 3.1 Install the PC app
+### 3.1 Download NXFT
+
+1. Go to **https://github.com/8-bit-retro/spectrum-next-file-transfer/releases/latest**.
+2. Under **Assets**, click **`NXFT-x.y.z.zip`** (`x.y.z` is the version number, for example `NXFT-0.9.8.zip`).
+   It is saved in your **Downloads** folder.
+3. In **File Explorer**, right-click the zip file and choose **Properties**. If there is an
+   **Unblock** tick box at the bottom, tick it and click **OK**. (This stops Windows warning you
+   about the files inside.)
+4. Right-click the zip file again, choose **Extract All…**, and click **Extract**.
+
+The new folder holds **`NextTransfer.exe`** (the PC app), **`NXFT.NEX`** (the Next app), this guide
+as a PDF, and the licence.
+
+### 3.2 Install the PC app
 
 1. In **File Explorer** on your PC, create a folder where you will copy the `NextTransfer.exe` file
    (for example, `C:\NXFT`).
-2. Copy **`NextTransfer.exe`** into `C:\NXFT`.
+2. Copy **`NextTransfer.exe`** from the extracted folder into `C:\NXFT`.
 3. Double-click **`C:\NXFT\NextTransfer.exe`** to start it.
    - The first start takes a few seconds longer than usual. That is normal.
    - If Windows shows a blue box saying *"Windows protected your PC"*, click **More info**, then **Run anyway**.
+     Windows shows this for programs that are not signed with a paid certificate. NXFT is not, so this
+     is expected the first time.
 4. Windows may ask: *"Do you want to allow public and private networks to access this app?"*
    - Tick **Private networks**.
    - Click **Allow**.
@@ -115,7 +131,7 @@ You install each part once. It takes about five minutes.
 
 Nothing else needs installing on the PC. To remove NXFT later, just delete the `C:\NXFT` folder.
 
-### 3.2 Install the Next app
+### 3.3 Install the Next app
 
 You only do this the first time. Later versions can be copied across with NXFT itself.
 
@@ -541,6 +557,12 @@ here so you know what they do.
 | **Theme** | System | **Light**, **Dark**, or **System** (follow Windows). |
 | **Show hidden and system files** | Off | Shows files Windows normally hides. |
 
+**Updates**
+
+| Setting | Default | What it does |
+|---|---|---|
+| **Check for a new version at start-up** | On | When the PC app starts, it asks GitHub once whether a newer NXFT exists. Nothing about you or your files is sent. If there is one, a link such as **NXFT 1.0.0 is available** appears at the bottom right of the window; click it to open the download page. Download it as in [section 3.1](#31-download-nxft), replace `NextTransfer.exe`, then copy the new `NXFT.NEX` to the Next ([Updating NXFT on the Next](#updating-nxft-on-the-next)). |
+
 The PC app remembers your settings, and the folder you were last in, between sessions.
 
 ### 9.2 The connection box and link speed
@@ -663,6 +685,8 @@ NXFT remembers the address, so next time it connects by itself.
 The PC app keeps a log. To find it, press **Windows + R**, type **`%APPDATA%\NXFT`** and press **Enter**.
 Send the files **`app.log`** and **`perf.log`** from that folder along with a description of what happened.
 (`app.log` holds the same messages as the **Log** tab at the bottom of the PC app.)
+Please also say which versions you have: the PC app's is at the bottom left of its **Settings** window,
+the Next app's on the Next's top line.
 
 ---
 
@@ -713,4 +737,5 @@ Each new version of this guide lists its changes here, newest first.
 
 | Version | Published | Changes since the previous version |
 |---|---|---|
+| 1.1 | 5 December 2026 | New section 3.1, *Download NXFT*; later parts of section 3 renumbered. Update-check setting (9.1). Both apps now share one version number (0.9.8). |
 | 1.0 | 1 December 2026 | First published version. |

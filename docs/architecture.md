@@ -102,7 +102,7 @@ windows it keeps the last 400 trace lines and writes them out at each link loss.
 `NextLink.QuickRetryTimeout` (see §3.3); `--nudge MS` sets `NextLink.NudgeAfter` (one 0x00 byte after MS ms of
 silence while a reply is awaited; tried and found not to help, status.md 6f) and `--no-stepdown` clears
 `AutoStepDown`. `docs/` holds this document, the protocol, the plan and the running
-status.
+status. `tools/release.ps1` builds and publishes a release (§8).
 
 ## 3. How it works
 
@@ -301,6 +301,7 @@ avoided (recursive delete is iterative with one directory handle open).
   cannot load from inside the bundle).
 - Files over 4 GB display correctly but cannot be sent to the Next.
 - WPF Fluent theming is an experimental API in .NET 11.
+- The exe is not code-signed; SmartScreen warns at first start until the file has built up reputation.
 
 ## 6. Testing
 
@@ -322,3 +323,35 @@ Performance instrumentation: the `STATS` request returns time-in-phase counters 
 - `architecture.md` (this file): update when components, dependencies or limits change.
 - `protocol.md`: update with every wire change, then both implementations.
 - `status.md`: end-of-phase results, hardware findings, handover notes.
+- `CHANGELOG.md`: one section per release; the release script copies it into the GitHub release notes.
+
+## 8. Versions, releases and the update check
+
+**One version number** for both apps: `<Version>` in `pc/Directory.Build.props` (assembly version of every PC
+project) and `NXFT_APP_VERSION` in `next/src/nxft.h`. They must match; the release script refuses otherwise.
+Tags are `v<major>.<minor>.<patch>`.
+
+**Update check.** `NextTransfer.Core.ReleaseVersion` parses tags (optional `v`, 2–4 numeric parts; pre-release
+suffixes rejected) and compares them with the assembly version; it does no I/O and is unit-tested.
+`App/Services/UpdateChecker` makes one GET to `api.github.com/repos/<RepoSlug>/releases/latest` (User-Agent
+`NXFT-UpdateCheck/<version>`, 5 s timeout) and returns the newer version and its `html_url`, or null on any failure.
+`App.OnStartup` fires it without awaiting once the window is up, if `AppSettings.CheckForUpdates` (default true);
+`MainViewModel.UpdateText`/`UpdateUrl` drive a hyperlink at the right of the key bar, opened with
+`UseShellExecute`. The repo slug lives in one constant (`UpdateChecker.RepoSlug`). GitHub's unauthenticated limit
+is 60 requests an hour per IP, far above one per start-up.
+
+**Release** (`tools/release.ps1 -Version x.y.z [-SkipTests] [-DryRun]`, run on `main` from PowerShell):
+
+1. Pre-flight: clean tree, on `main` and level with `origin/main`; both version sources equal `-Version`; tag
+   `vx.y.z` not yet present locally or on origin; `CHANGELOG.md` has a `## [x.y.z]` section;
+   `docs/user-guide.pdf` not older than `docs/user-guide.md` (by commit time).
+2. Build: `next/build.ps1` (which checks the map file), `dotnet test` unless `-SkipTests`,
+   `pc/publish.ps1 -WithNex`.
+3. Package `dist/NXFT-x.y.z.zip`: `NextTransfer.exe`, `NXFT.NEX`, `NXFT User Guide.pdf`, `LICENSE.txt`, `README.txt`;
+   SHA-256 printed and written to `dist/NXFT-x.y.z.zip.sha256`.
+4. Annotated tag `vx.y.z`, pushed; `gh release create` with the zip and the standalone `NXFT.NEX`; notes = the
+   CHANGELOG section plus the SHA-256. `-DryRun` stops before this step.
+
+**Ongoing workflow:** feature branch → PR → merge; then a PR that bumps both versions and adds the CHANGELOG
+section; then `tools/release.ps1 -Version x.y.z`. Users see the in-app link (or watch the repo for releases) and
+update `NXFT.NEX` by copying it over with NXFT itself.

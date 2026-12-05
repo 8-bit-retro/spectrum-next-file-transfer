@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Authors>NXFT</Authors>
-    <Version>0.1.0</Version>
+    <Authors>Tony Preston</Authors>
+    <Version>0.9.8</Version>
   </PropertyGroup>
 </Project>

@@ -228,6 +228,35 @@ public sealed partial class MainViewModel : ObservableObject
 
     public SettingsViewModel CreateSettings() => new(_settings);
 
+    // ---- Update check -------------------------------------------------------------------------
+
+    /// <summary>"NXFT x.y.z is available" once a newer release is found; null hides the link.</summary>
+    [ObservableProperty]
+    public partial string? UpdateText { get; set; }
+
+    [ObservableProperty]
+    public partial string? UpdateUrl { get; set; }
+
+    /// <summary>Runs once after the window has loaded; awaited continuations return to the UI thread.</summary>
+    public async Task CheckForUpdatesAsync()
+    {
+        if (!_settings.CheckForUpdates)
+            return;
+        if (await UpdateChecker.CheckAsync() is not { } update)
+            return;
+        UpdateUrl = update.Url;
+        UpdateText = $"NXFT {update.Version} is available";
+    }
+
+    [RelayCommand]
+    private void OpenUpdate()
+    {
+        if (UpdateUrl is null)
+            return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(UpdateUrl) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) { /* no browser registered */ }
+    }
+
     public void SaveState()
     {
         _settings.PcPath = Pc.Path;
