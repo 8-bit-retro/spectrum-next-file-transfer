@@ -1,8 +1,6 @@
 # Status and handover
 
-Last updated: 2026-11-30 (**phase 7 done**: `NXFT.NEX 0.9.7` on the Next; verify, all drag checks and a published-exe transfer passed on hardware; default baud 460800; resume limit counts only resumes without progress). `main` holds phases 1–7 (PR #1, merged 2026-11-30, `f891618`); GitHub default. The feature branches named in
-the phase headings below were deleted after the merge; each tip is kept as an annotated tag (`phase1-done`,
-`phase4-done` … `phase7-done`). Remote: https://github.com/TonyAPreston/spectrum-next-file-transfer (private).
+Last updated: 2026-12-05 (**v0.9.8 released; repo public**). Remote: https://github.com/8-bit-retro/spectrum-next-file-transfer (public; `main` ruleset: no force push, no deletion, PR required with 0 approvals). Release v0.9.8 (`NXFT-0.9.8.zip` + `NXFT.NEX`) built and published by `tools/release.ps1`; PR #2 (licence, changelog, update check, release script) merged as `51934fb`. The old private repo is archived as TonyAPreston/spectrum-next-file-transfer-dev (remote `archive`). Phase 7 closed 2026-11-30; the phase branches named below were deleted after their merges, each tip kept as an annotated tag (`phase1-done`, `phase4-done` … `phase7-done`).
 
 ## Phase status
 
