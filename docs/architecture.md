@@ -279,14 +279,17 @@ avoided (recursive delete is iterative with one directory handle open).
 
 - **FAT32 only**: files over 4 GB are skipped. `DirEntry.Size` is clamped to 32 bits on the wire.
 - Up to **4 open handles** and **1024 entries per listing** held in the Next UI.
-- **Drive scan:** probing A:, B: or an unmapped letter hangs NextZXOS. Work-around is `drives=CD` in
-  `NXFT.CFG`. A proper mapping query is unverified.
+- **Drive scan:** `F_OPENDIR` on A:, B: or an unmapped letter never returns under NextZXOS. Since 0.9.8 the
+  scan asks IDE_DOS_MAPPING first and probes only mapped letters (C:–P:; M: only if `drives=` lists it), verified
+  on hardware. Without NextZXOS the call fails and only C: and D: are tried. `drives=` in `NXFT.CFG` still
+  narrows the list if a mapped drive misbehaves.
 - `F_STAT` fails on directories under NextZXOS: STAT falls back to scanning the parent listing.
 - Free space reads as 0 (`F_GETFREE` with a drive letter).
 - No source timestamps applied to files created on the Next yet (no esxDOS call used).
 - Delete on the Next is permanent and recursive delete shows no progress on the PC until finished.
-- Main RAM is full: about 2.5 KB of stack, strings given to the tilemap routines must be in main RAM or slot 2,
-  and code, data and BSS end at 0xF54A (`__BSS_END_tail` in `next/build/NXFT.map`; the stack grows down from 0xFF58).
+- Main RAM is full: at 0.9.8 about 500 bytes of stack remain (code, data and BSS end ≈ 0xFD60, `__BSS_END_tail`
+  in `next/build/NXFT.map`; the stack grows down from 0xFF58, and `next/build.ps1` fails below 400 bytes).
+  Strings given to the tilemap routines must be in main RAM or slot 2.
 - The Next runs at 28 MHz for the life of the app; `nextreg 0x07` is restored on every exit path.
 - No mouse (deferred again in phase 7), no Shift-range select, no Next→Next or PC→PC copies from the Next UI.
 

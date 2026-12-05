@@ -1,6 +1,7 @@
 # Spectrum Next File Transfer (NXFT)
 
 Wi-Fi file transfer between a Windows PC and a ZX Spectrum Next (KS1/KS2/KS3) via the Next's ESP8266 ESP-01.
+Tested with the stock ESP-01 (ESP8266, AT firmware 1.2.0.0); other Wi-Fi modules are untested.
 
 - **PC app** — WPF (.NET 11), Explorer-style dual pane (PC | Next), breadcrumbs, multi-select, drag & drop,
   transfer queue.
