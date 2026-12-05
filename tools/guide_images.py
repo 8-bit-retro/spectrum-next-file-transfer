@@ -11,7 +11,8 @@ tilemap of 8x8 cells, the tilemap palette, the custom divider/bar glyphs. Each t
 image pixels, so the 640x256 tilemap keeps the 4:3 shape it has on screen (1280x1024).
 
 The PC image is a capture of the real app connected to the simulator (docs/images/src/pc-app-raw.png),
-which this script only annotates. Outputs go to docs/images/.
+which this script only annotates. Outputs go to docs/images/: next-app.png and pc-app.png are
+annotated for the guide; next-app-clean.png and pc-app-clean.png carry no markers.
 """
 from __future__ import annotations
 
@@ -190,13 +191,17 @@ def annotate_next(img: Image.Image) -> Image.Image:
     return out
 
 
+def clean_pc(img: Image.Image) -> Image.Image:
+    """The capture with the simulator's SIM-x drive label blanked; a real Next shows its own."""
+    img = img.copy()
+    ImageDraw.Draw(img).rectangle((1064, 152, 1190, 186), fill=img.getpixel((1150, 168)))
+    return img
+
+
 def annotate_pc(img: Image.Image) -> Image.Image:
     """Markers placed in free space beside each area of the 1882x1141 capture."""
-    img = img.copy()
+    img = clean_pc(img)
     d = ImageDraw.Draw(img)
-    # The simulator labels its drives SIM-x; a real Next shows its own label. Blank it out.
-    bg = img.getpixel((1150, 168))
-    d.rectangle((1064, 152, 1190, 186), fill=bg)
     marks = [
         (1, 420, 50), (2, 800, 89), (3, 1045, 89), (4, 1830, 132), (5, 330, 168), (6, 440, 222),
         (7, 815, 168), (8, 470, 660), (9, 1400, 660), (10, 560, 761), (11, 330, 820),
@@ -213,11 +218,15 @@ def main(font_path: str, pc_raw: str | None = None) -> None:
         raise SystemExit(f"{font_path}: expected 768 bytes, got {len(font)}")
     IMAGES.mkdir(parents=True, exist_ok=True)
     img, _ = next_screen(font)
-    annotate_next(img).save(IMAGES / "next-app.png", optimize=True)
-
     raw = Path(pc_raw) if pc_raw else IMAGES / "src" / "pc-app-raw.png"
-    annotate_pc(Image.open(raw).convert("RGB")).save(IMAGES / "pc-app.png", optimize=True)
-    print("wrote", IMAGES / "next-app.png", IMAGES / "pc-app.png")
+    pc = Image.open(raw).convert("RGB")
+    outputs = {
+        "next-app.png": annotate_next(img), "next-app-clean.png": img,
+        "pc-app.png": annotate_pc(pc), "pc-app-clean.png": clean_pc(pc),
+    }
+    for name, image in outputs.items():
+        image.save(IMAGES / name, optimize=True)
+        print("wrote", IMAGES / name)
 
 
 if __name__ == "__main__":
