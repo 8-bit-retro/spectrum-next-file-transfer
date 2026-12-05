@@ -40,6 +40,9 @@ public sealed class AppSettings
 
     /// <summary>Compare CRC-32s of source and copy after each file (the Next reads its side back from the card).</summary>
     public bool VerifyCrc { get; set; }
+
+    /// <summary>Ask GitHub for a newer release once at start-up (<see cref="UpdateChecker"/>).</summary>
+    public bool CheckForUpdates { get; set; } = true;
     public string PcPath { get; set; } = string.Empty;
 
     public static AppSettings Load()

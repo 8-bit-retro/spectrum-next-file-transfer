@@ -31,6 +31,7 @@ public partial class App : Application
 
         _service.Start();
         await _main.InitialiseAsync();
+        _ = _main.CheckForUpdatesAsync(); // background; never throws, never blocks start-up
     }
 
     protected override void OnExit(ExitEventArgs e)
